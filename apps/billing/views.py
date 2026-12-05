@@ -345,13 +345,24 @@ class SubscriptionVerifyAPIView(APIView):
         if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
             raise PermissionDenied("Only company Owners or Admins can verify subscriptions.")
 
-        result = SubscriptionService.verify_subscription_checkout(
-            company=company,
-            user=request.user,
-            razorpay_subscription_id=serializer.validated_data['razorpay_subscription_id'],
-            razorpay_payment_id=serializer.validated_data['razorpay_payment_id'],
-            razorpay_signature=serializer.validated_data['razorpay_signature'],
-        )
+        try:
+            result = SubscriptionService.verify_subscription_checkout(
+                company=company,
+                user=request.user,
+                razorpay_subscription_id=serializer.validated_data['razorpay_subscription_id'],
+                razorpay_payment_id=serializer.validated_data['razorpay_payment_id'],
+                razorpay_signature=serializer.validated_data['razorpay_signature'],
+            )
+        except RazorpayAuthError as e:
+            return Response(
+                {"success": False, "verification_pending": True, "error": str(e.detail)},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+        except RazorpayAPIError as e:
+            return Response(
+                {"success": False, "verification_pending": True, "error": str(e.detail)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         return Response(result, status=status.HTTP_200_OK)
 
 
@@ -396,7 +407,12 @@ class SubscriptionCancelPendingChangeAPIView(APIView):
         if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
             raise PermissionDenied("Only company Owners or Admins can manage subscription changes.")
 
-        result = SubscriptionService.cancel_pending_plan_change(company=company, user=request.user)
+        try:
+            result = SubscriptionService.cancel_pending_plan_change(company=company, user=request.user)
+        except RazorpayAuthError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_401_UNAUTHORIZED)
+        except RazorpayAPIError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         return Response(result, status=status.HTTP_200_OK)
 
 
@@ -411,7 +427,12 @@ class SubscriptionPauseAPIView(APIView):
         if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
             raise PermissionDenied("Only company Owners or Admins can pause subscriptions.")
 
-        result = SubscriptionService.pause_subscription(company=company, user=request.user)
+        try:
+            result = SubscriptionService.pause_subscription(company=company, user=request.user)
+        except RazorpayAuthError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_401_UNAUTHORIZED)
+        except RazorpayAPIError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         return Response(result, status=status.HTTP_200_OK)
 
 
@@ -426,7 +447,12 @@ class SubscriptionResumeAPIView(APIView):
         if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
             raise PermissionDenied("Only company Owners or Admins can resume subscriptions.")
 
-        result = SubscriptionService.resume_subscription(company=company, user=request.user)
+        try:
+            result = SubscriptionService.resume_subscription(company=company, user=request.user)
+        except RazorpayAuthError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_401_UNAUTHORIZED)
+        except RazorpayAPIError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         return Response(result, status=status.HTTP_200_OK)
 
 
@@ -445,7 +471,12 @@ class SubscriptionReconcileAPIView(APIView):
         if not sub or not sub.razorpay_subscription_id:
             return Response({"success": True, "reconciled": False, "reason": "no_recurring_subscription"})
 
-        result = SubscriptionService.reconcile_subscription(sub)
+        try:
+            result = SubscriptionService.reconcile_subscription(sub)
+        except RazorpayAuthError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_401_UNAUTHORIZED)
+        except RazorpayAPIError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         return Response({"success": True, **result}, status=status.HTTP_200_OK)
 
 
