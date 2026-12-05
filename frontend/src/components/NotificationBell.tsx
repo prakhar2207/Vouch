@@ -23,6 +23,10 @@ export function NotificationBell() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
+  const [permission, setPermission] = useState<NotificationPermission | "unsupported">("default");
+  const [pushPromptDismissed, setPushPromptDismissed] = useState(false);
+  const initialLoad = useRef(true);
+  const seenIds = useRef<Set<number>>(new Set());
   const ref = useRef<HTMLDivElement>(null);
 
   const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || "";
@@ -50,8 +54,16 @@ export function NotificationBell() {
     try {
       if (!isAuthenticated()) return;
       const res = await api.get(`/api/v1/notifications/`);
-      setNotifications(res.data);
-      setUnreadCount(res.data.filter((n: any) => !n.is_read).length);
+      const received = Array.isArray(res.data) ? res.data : [];
+      if (!initialLoad.current) {
+        received.filter((n: any) => !seenIds.current.has(n.id) && !n.is_read).forEach((n: any) => {
+          toast.info(n.title || "New notification", n.message || "Open the notification centre to review it.");
+        });
+      }
+      received.forEach((n: any) => seenIds.current.add(n.id));
+      initialLoad.current = false;
+      setNotifications(received);
+      setUnreadCount(received.filter((n: any) => !n.is_read).length);
     } catch (e) {
       console.error(e);
     }
@@ -78,15 +90,36 @@ export function NotificationBell() {
   };
 
   const checkPushSubscription = async () => {
-    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
-    const registration = await navigator.serviceWorker.ready;
-    const subscription = await registration.pushManager.getSubscription();
-    if (subscription) setPushEnabled(true);
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      setPermission("unsupported");
+      return;
+    }
+    setPermission(Notification.permission);
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription();
+      if (subscription && Notification.permission === "granted") setPushEnabled(true);
+    } catch (e) {
+      console.error("Unable to inspect push subscription:", e);
+    }
   };
 
   const subscribeToPush = async () => {
-    if (!("serviceWorker" in navigator)) return;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      toast.error("Notifications unavailable", "This browser does not support push notifications. In-app alerts remain available.");
+      return;
+    }
+    if (!VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY.length < 40) {
+      toast.error("Notifications unavailable", "Push notifications are not configured for this site. In-app alerts remain available.");
+      return;
+    }
     try {
+      const granted = await Notification.requestPermission();
+      setPermission(granted);
+      if (granted !== "granted") {
+        if (granted === "denied") toast.error("Permission blocked", "Allow notifications for this site in your browser’s site settings, then try again.");
+        return;
+      }
       const registration = await navigator.serviceWorker.ready;
       const subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
@@ -102,6 +135,8 @@ export function NotificationBell() {
     }
   };
 
+  const showPushPrompt = !pushPromptDismissed && !pushEnabled && permission !== "unsupported";
+
   return (
     <div ref={ref} className="relative">
       <button
@@ -114,9 +149,25 @@ export function NotificationBell() {
       >
         <Bell className="w-4 h-4" />
         {unreadCount > 0 && (
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full ring-2 ring-background"></span>
+          <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 bg-red-500 text-white rounded-full ring-2 ring-background text-[9px] leading-4 text-center font-bold">
+            {unreadCount > 99 ? "99+" : unreadCount}
+          </span>
         )}
       </button>
+
+      {showPushPrompt && (
+        <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-blue-500/25 bg-card p-3 shadow-xl z-50 text-xs">
+          {permission === "denied" ? (
+            <p className="text-muted-foreground">Browser notifications are blocked. Enable them in this site’s browser settings; in-app alerts remain available.</p>
+          ) : (
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-muted-foreground">Get important updates when SriLekh is in the background.</span>
+              <button onClick={subscribeToPush} className="shrink-0 rounded-lg bg-primary px-2.5 py-1.5 font-semibold text-primary-foreground">Enable</button>
+            </div>
+          )}
+          <button onClick={() => setPushPromptDismissed(true)} className="mt-2 text-[10px] text-muted-foreground underline">Not now</button>
+        </div>
+      )}
 
       {isOpen && (
         <div
@@ -137,7 +188,7 @@ export function NotificationBell() {
             )}
           </div>
           
-          {!pushEnabled && (
+          {!pushEnabled && permission !== "denied" && permission !== "unsupported" && (
             <div className="p-3 bg-blue-500/10 border-b border-blue-500/20 text-xs text-blue-400 flex flex-col gap-2">
               <div className="flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
