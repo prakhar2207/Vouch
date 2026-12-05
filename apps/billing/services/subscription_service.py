@@ -1,3 +1,4 @@
+import calendar
 import hashlib
 import logging
 import uuid
@@ -16,7 +17,7 @@ from apps.billing.models import (
     BillingInvoice,
     WebhookEvent,
 )
-from apps.billing.services.razorpay_service import RazorpayService
+from apps.billing.services.razorpay_service import RazorpayService, RazorpayAPIError, RazorpayAuthError
 from apps.billing.services.invoice_service import InvoiceService
 from apps.billing.services.entitlement_service import EntitlementService
 
@@ -33,15 +34,45 @@ def _ts_to_dt(ts: Optional[Any]) -> Optional[datetime]:
         return None
 
 
+def _add_calendar_months(dt: datetime, months: int) -> datetime:
+    """
+    Adds `months` calendar months to `dt`, clamping month-end days deterministically
+    (e.g., Jan 31 + 1 month -> Feb 28/29) while preserving timezone awareness.
+    """
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, dt_timezone.utc)
+    total_months = (dt.month - 1) + months
+    year = dt.year + (total_months // 12)
+    month = (total_months % 12) + 1
+    max_day = calendar.monthrange(year, month)[1]
+    day = min(dt.day, max_day)
+    return dt.replace(year=year, month=month, day=day)
+
+
 def _compute_period_end(start_dt: datetime, plan: SubscriptionPlan) -> datetime:
-    """Computes the next billing boundary from a plan's billing_period and billing_interval_count."""
-    if plan.billing_interval == 'annual' or plan.billing_period == 'yearly':
-        return start_dt + timedelta(days=365 * max(1, plan.billing_interval_count or 1))
-    if plan.billing_period == 'weekly':
-        return start_dt + timedelta(days=7 * max(1, plan.billing_interval_count or 1))
-    if plan.billing_period == 'daily':
-        return start_dt + timedelta(days=max(1, plan.billing_interval_count or 1))
-    return start_dt + timedelta(days=30 * max(1, plan.billing_interval_count or 1))
+    """
+    Computes the next calendar-aware billing boundary from a plan's billing_interval,
+    billing_period, and billing_interval_count. Always returns a timezone-aware datetime.
+    """
+    if timezone.is_naive(start_dt):
+        start_dt = timezone.make_aware(start_dt, dt_timezone.utc)
+    count = max(1, int(getattr(plan, 'billing_interval_count', 1) or 1))
+    interval = (getattr(plan, 'billing_interval', '') or '').lower()
+    period = (getattr(plan, 'billing_period', '') or '').lower()
+
+    if period == 'yearly' or interval == 'annual':
+        return _add_calendar_months(start_dt, 12 * count)
+    if period == 'monthly':
+        return _add_calendar_months(start_dt, count)
+    if interval == 'quarterly':
+        return _add_calendar_months(start_dt, 3 * count)
+    if interval == 'half_yearly':
+        return _add_calendar_months(start_dt, 6 * count)
+    if period == 'weekly':
+        return start_dt + timedelta(weeks=count)
+    if period == 'daily':
+        return start_dt + timedelta(days=count)
+    return _add_calendar_months(start_dt, count)
 
 
 def _plan_snapshot(plan: SubscriptionPlan) -> Dict[str, Any]:
@@ -228,6 +259,56 @@ class SubscriptionService:
         }
 
     @classmethod
+    def _record_subscription_auth_locked(
+        cls,
+        sub: Subscription,
+        razorpay_payment_id: str,
+        amount_paise: int,
+        currency: str = "INR",
+        razorpay_signature: str = "",
+        payment_method: str = "",
+        payment_status: str = "authorized",
+        user=None,
+        activated_via: str = "razorpay_subscription_auth",
+    ) -> Tuple[PaymentTransaction, bool]:
+        """
+        Idempotently records a mandate authentication transaction WITHOUT creating a paid
+        SubscriptionPeriod or a paid recurring BillingInvoice.
+        Must be called inside transaction.atomic() with select_for_update() held on `sub`.
+        """
+        existing_txn = PaymentTransaction.objects.select_for_update().filter(
+            razorpay_payment_id=razorpay_payment_id
+        ).first()
+        if existing_txn:
+            if existing_txn.company_id != sub.company_id:
+                raise ValidationError("Payment ID belongs to a different company workspace.")
+            return existing_txn, False
+
+        txn_status = 'captured' if str(payment_status).lower() == 'captured' else 'authorized'
+        txn = PaymentTransaction.objects.create(
+            transaction_number=f"TXN-{uuid.uuid4().hex[:12].upper()}",
+            company=sub.company,
+            user=user or sub.user,
+            subscription=sub,
+            transaction_type='subscription_auth',
+            razorpay_subscription_id=sub.razorpay_subscription_id,
+            razorpay_invoice_id="",
+            razorpay_payment_id=razorpay_payment_id,
+            razorpay_signature=razorpay_signature,
+            amount_paise=max(0, int(amount_paise)),
+            currency=(currency or sub.plan.currency).upper(),
+            status=txn_status,
+            payment_method=payment_method[:50] if payment_method else "",
+            signature_verified=bool(razorpay_signature or activated_via.startswith("razorpay")),
+            metadata={
+                "activated_via": activated_via,
+                "plan_id": sub.plan_id,
+                "auth_only": True,
+            },
+        )
+        return txn, True
+
+    @classmethod
     def _record_subscription_charge_locked(
         cls,
         sub: Subscription,
@@ -245,10 +326,14 @@ class SubscriptionService:
         activated_via: str = "razorpay_subscription",
     ) -> Tuple[PaymentTransaction, BillingInvoice, bool]:
         """
-        Idempotently records a verified subscription payment, billing period, and invoice.
+        Idempotently records a verified recurring subscription payment, billing period, and invoice.
+        Authentication-only transactions must use _record_subscription_auth_locked() instead.
         Must be called inside transaction.atomic() with select_for_update() held on `sub`.
         Returns (transaction, invoice, created_new).
         """
+        if transaction_type == "subscription_auth":
+            raise ValidationError("Authentication transactions cannot be recorded as recurring charges.")
+
         existing_txn = PaymentTransaction.objects.select_for_update().filter(
             razorpay_payment_id=razorpay_payment_id
         ).first()
@@ -263,13 +348,12 @@ class SubscriptionService:
             return existing_txn, inv, False
 
         expected_amount = int(sub.plan.total_amount_paise) * max(1, int(sub.quantity or 1))
-        # Allow minor ₹1-₹5 auth token only for explicit authentication-only transactions when start_at is future
-        if transaction_type != "subscription_auth" and amount_paise != expected_amount:
+        if amount_paise != expected_amount:
             raise ValidationError(
                 f"Payment amount mismatch for subscription={sub.razorpay_subscription_id}: "
                 f"expected {expected_amount}, got {amount_paise}."
             )
-        if currency and currency.upper() != sub.plan.currency.upper():
+        if not currency or currency.upper() != sub.plan.currency.upper():
             raise ValidationError(
                 f"Payment currency mismatch: expected {sub.plan.currency}, got {currency}."
             )
@@ -342,6 +426,35 @@ class SubscriptionService:
         return txn, inv, True
 
     @classmethod
+    def _mark_checkout_verification_pending(
+        cls,
+        sub_id,
+        company,
+        razorpay_payment_id: str,
+        razorpay_signature: str,
+        error_msg: str,
+    ) -> None:
+        """
+        Preserves a fail-closed pending verification marker on Subscription without granting
+        paid access, creating a captured PaymentTransaction, SubscriptionPeriod, or BillingInvoice.
+        """
+        with transaction.atomic():
+            locked_sub = Subscription.objects.select_for_update().filter(id=sub_id, company=company).first()
+            if not locked_sub:
+                return
+            meta = dict(locked_sub.metadata or {})
+            meta["pending_checkout_verification"] = {
+                "razorpay_payment_id": razorpay_payment_id,
+                "razorpay_signature": razorpay_signature,
+                "attempted_at": timezone.now().isoformat(),
+                "error": str(error_msg)[:500],
+            }
+            locked_sub.metadata = meta
+            if locked_sub.status == 'created':
+                locked_sub.mandate_status = 'verification_pending'
+            locked_sub.save(update_fields=['metadata', 'mandate_status', 'updated_at'])
+
+    @classmethod
     def verify_subscription_checkout(
         cls,
         company,
@@ -351,8 +464,14 @@ class SubscriptionService:
         razorpay_signature: str,
     ) -> Dict[str, Any]:
         """
-        Authoritatively verifies Razorpay Subscription Checkout response:
-        HMAC-SHA256(razorpay_payment_id + "|" + razorpay_subscription_id, KEY_SECRET).
+        Fail-closed verification of Razorpay Subscription Checkout response:
+        1. Verifies HMAC-SHA256(razorpay_payment_id + "|" + razorpay_subscription_id, KEY_SECRET).
+        2. Resolves local Subscription scoped to authorized company.
+        3. Authoritatively fetches payment + subscription from Razorpay.
+           If Razorpay is unavailable, preserves a pending verification marker without granting
+           paid access, captured transaction, paid period, or paid invoice.
+        4. Validates payment identity, subscription association, status, amount, and currency.
+        5. Separates mandate authentication (`subscription_auth`) from recurring charges (`recurring_charge`).
         """
         if not razorpay_subscription_id or not razorpay_payment_id or not razorpay_signature:
             raise ValidationError("razorpay_subscription_id, razorpay_payment_id, and razorpay_signature are required.")
@@ -365,73 +484,172 @@ class SubscriptionService:
         if not is_valid:
             raise ValidationError("Subscription checkout signature verification failed.")
 
-        # Fetch authoritative payment/subscription info from Razorpay where configured
-        rzp_payment = None
-        rzp_sub = None
+        sub_lookup = Subscription.objects.filter(
+            razorpay_subscription_id=razorpay_subscription_id,
+            company=company,
+        ).select_related('plan').first()
+        if not sub_lookup:
+            raise ValidationError("Subscription not found or not associated with this company workspace.")
+
+        if sub_lookup.status in ('cancelled', 'expired', 'completed'):
+            raise ValidationError(f"Cannot verify checkout for subscription in '{sub_lookup.status}' state.")
+
+        # Idempotent replay check if this exact payment was already authoritatively verified
+        existing_txn = PaymentTransaction.objects.filter(razorpay_payment_id=razorpay_payment_id).first()
+        if existing_txn:
+            if existing_txn.company_id != company.id:
+                raise ValidationError("Payment ID belongs to a different company workspace.")
+            if existing_txn.transaction_type == 'recurring_charge' and existing_txn.status == 'captured' and sub_lookup.status == 'active':
+                inv = InvoiceService.create_invoice_for_transaction(existing_txn, sub_lookup)
+                return {
+                    "success": True,
+                    "already_processed": True,
+                    "subscription_id": str(sub_lookup.id),
+                    "razorpay_subscription_id": sub_lookup.razorpay_subscription_id,
+                    "plan_id": sub_lookup.plan_id,
+                    "plan_name": sub_lookup.plan.name,
+                    "status": sub_lookup.status,
+                    "gateway_status": sub_lookup.gateway_status,
+                    "current_period_end": sub_lookup.current_period_end.isoformat(),
+                    "invoice_number": inv.invoice_number if inv else None,
+                    "transaction_number": existing_txn.transaction_number,
+                }
+            if existing_txn.transaction_type == 'subscription_auth' and sub_lookup.status == 'authenticated':
+                return {
+                    "success": True,
+                    "already_processed": True,
+                    "auth_only": True,
+                    "subscription_id": str(sub_lookup.id),
+                    "razorpay_subscription_id": sub_lookup.razorpay_subscription_id,
+                    "plan_id": sub_lookup.plan_id,
+                    "plan_name": sub_lookup.plan.name,
+                    "status": sub_lookup.status,
+                    "gateway_status": sub_lookup.gateway_status,
+                    "current_period_end": sub_lookup.current_period_end.isoformat(),
+                    "invoice_number": None,
+                    "transaction_number": existing_txn.transaction_number,
+                }
+
+        # Fail-closed authoritative fetch from Razorpay
         try:
-            if RazorpayService.get_key_id() and RazorpayService.get_key_secret():
-                rzp_payment = RazorpayService.fetch_payment(razorpay_payment_id)
-                rzp_sub = RazorpayService.fetch_subscription(razorpay_subscription_id)
+            if not RazorpayService.get_key_id() or not RazorpayService.get_key_secret():
+                raise RazorpayAuthError("Razorpay API credentials are not configured.")
+            rzp_payment = RazorpayService.fetch_payment(razorpay_payment_id)
+            rzp_sub = RazorpayService.fetch_subscription(razorpay_subscription_id)
+        except (RazorpayAuthError, RazorpayAPIError) as e:
+            cls._mark_checkout_verification_pending(
+                sub_lookup.id, company, razorpay_payment_id, razorpay_signature, str(e.detail)
+            )
+            raise
+        except ValidationError:
+            raise
         except Exception as e:
-            logger.warning(f"Could not fetch live Razorpay entities during checkout verify (sub={razorpay_subscription_id}): {e}")
+            cls._mark_checkout_verification_pending(
+                sub_lookup.id, company, razorpay_payment_id, razorpay_signature, str(e)
+            )
+            raise RazorpayAPIError("Unable to verify payment with Razorpay. Verification is pending.") from e
+
+        if not isinstance(rzp_payment, dict) or rzp_payment.get("id") != razorpay_payment_id:
+            cls._mark_checkout_verification_pending(
+                sub_lookup.id, company, razorpay_payment_id, razorpay_signature, "Invalid payment payload from Razorpay"
+            )
+            raise RazorpayAPIError("Razorpay returned an invalid payment payload.")
+        if not isinstance(rzp_sub, dict) or rzp_sub.get("id") != razorpay_subscription_id:
+            cls._mark_checkout_verification_pending(
+                sub_lookup.id, company, razorpay_payment_id, razorpay_signature, "Invalid subscription payload from Razorpay"
+            )
+            raise RazorpayAPIError("Razorpay returned an invalid subscription payload.")
+
+        # Validate tenant notes if present
+        pay_notes = rzp_payment.get("notes") if isinstance(rzp_payment.get("notes"), dict) else {}
+        sub_notes = rzp_sub.get("notes") if isinstance(rzp_sub.get("notes"), dict) else {}
+        if pay_notes.get("company_id") and str(pay_notes.get("company_id")) != str(company.id):
+            raise ValidationError("Payment company metadata does not match the authorized company.")
+        if sub_notes.get("company_id") and str(sub_notes.get("company_id")) != str(company.id):
+            raise ValidationError("Subscription company metadata does not match the authorized company.")
+
+        # Validate association between payment and subscription
+        pay_sub_id = str(rzp_payment.get("subscription_id") or "").strip()
+        rzp_invoice_id = str(rzp_payment.get("invoice_id") or "").strip()
+        if pay_sub_id:
+            if pay_sub_id != razorpay_subscription_id:
+                raise ValidationError(
+                    f"Payment {razorpay_payment_id} belongs to subscription {pay_sub_id}, not {razorpay_subscription_id}."
+                )
+        elif rzp_invoice_id:
+            latest_inv = str(rzp_sub.get("latest_invoice") or "").strip()
+            if latest_inv != rzp_invoice_id:
+                try:
+                    inv_obj = RazorpayService.fetch_invoice(rzp_invoice_id)
+                except (RazorpayAuthError, RazorpayAPIError) as e:
+                    cls._mark_checkout_verification_pending(
+                        sub_lookup.id, company, razorpay_payment_id, razorpay_signature, str(e.detail)
+                    )
+                    raise
+                if not isinstance(inv_obj, dict) or str(inv_obj.get("subscription_id") or "").strip() != razorpay_subscription_id:
+                    raise ValidationError("Payment invoice does not belong to this Razorpay subscription.")
+        else:
+            raise ValidationError("Payment is not associated with this Razorpay subscription.")
+
+        # Validate payment status, amount, currency
+        pay_status = str(rzp_payment.get("status") or "").lower()
+        if pay_status in ("failed", "refunded", "created", ""):
+            raise ValidationError(f"Razorpay payment {razorpay_payment_id} has invalid status '{pay_status}'.")
+
+        if rzp_payment.get("amount") is None:
+            raise ValidationError("Razorpay payment response did not include an amount.")
+        paid_amount = int(rzp_payment["amount"])
+        paid_currency = str(rzp_payment.get("currency") or "").upper()
+        if not paid_currency or paid_currency != sub_lookup.plan.currency.upper():
+            raise ValidationError(
+                f"Payment currency mismatch: expected {sub_lookup.plan.currency}, got {paid_currency or 'missing'}."
+            )
+
+        now = timezone.now()
+        is_future_start = bool(sub_lookup.start_at and sub_lookup.start_at > now)
+        gateway_st = str(rzp_sub.get("status") or "").lower()
+        if not gateway_st:
+            raise RazorpayAPIError("Razorpay subscription response did not include a status.")
+
+        is_auth_only = is_future_start or gateway_st == 'authenticated'
+        if not is_auth_only:
+            if gateway_st != 'active':
+                raise ValidationError(f"Razorpay subscription is in '{gateway_st}' state, not active.")
+            if pay_status != 'captured':
+                raise ValidationError(
+                    f"Payment {razorpay_payment_id} is '{pay_status}', not captured. Paid access cannot be granted."
+                )
+            expected_amount = int(sub_lookup.plan.total_amount_paise) * max(1, int(sub_lookup.quantity or 1))
+            if paid_amount != expected_amount:
+                raise ValidationError(
+                    f"Payment amount mismatch for subscription={razorpay_subscription_id}: "
+                    f"expected {expected_amount}, got {paid_amount}."
+                )
+        else:
+            if pay_status not in ('captured', 'authorized'):
+                raise ValidationError(f"Mandate authentication payment has invalid status '{pay_status}'.")
+            if paid_amount < 0:
+                raise ValidationError("Mandate authentication payment amount cannot be negative.")
+
+        payment_method = str(rzp_payment.get("method") or "")
 
         with transaction.atomic():
             sub = Subscription.objects.select_for_update().filter(
-                razorpay_subscription_id=razorpay_subscription_id,
+                id=sub_lookup.id,
                 company=company,
             ).select_related('plan').first()
-
-            if not sub:
-                raise ValidationError("Subscription not found or not associated with this company workspace.")
 
             if sub.status in ('cancelled', 'expired', 'completed'):
                 raise ValidationError(f"Cannot verify checkout for subscription in '{sub.status}' state.")
 
-            # Validate cross-reference from Razorpay payment if fetched
-            payment_method = ""
-            paid_amount = sub.plan.total_amount_paise * max(1, sub.quantity or 1)
-            paid_currency = sub.plan.currency
-            rzp_invoice_id = ""
-            if isinstance(rzp_payment, dict) and rzp_payment.get("id"):
-                if rzp_payment.get("status") in ("failed", "refunded"):
-                    raise ValidationError(f"Razorpay payment {razorpay_payment_id} has invalid status '{rzp_payment.get('status')}'.")
-                payment_method = str(rzp_payment.get("method") or "")
-                if rzp_payment.get("amount") is not None:
-                    paid_amount = int(rzp_payment["amount"])
-                if rzp_payment.get("currency"):
-                    paid_currency = str(rzp_payment["currency"]).upper()
-                rzp_invoice_id = str(rzp_payment.get("invoice_id") or "")
+            p_start = _ts_to_dt(rzp_sub.get("current_start")) or (sub.start_at if is_future_start else now)
+            p_end = _ts_to_dt(rzp_sub.get("current_end")) or _compute_period_end(p_start, sub.plan)
 
-            now = timezone.now()
-            is_future_start = bool(sub.start_at and sub.start_at > now)
-            gateway_st = (rzp_sub.get("status") if isinstance(rzp_sub, dict) else None) or (
-                "authenticated" if is_future_start else "active"
-            )
+            meta = dict(sub.metadata or {})
+            meta.pop("pending_checkout_verification", None)
+            sub.metadata = meta
 
-            # Check idempotent replay
-            existing_txn = PaymentTransaction.objects.filter(razorpay_payment_id=razorpay_payment_id).first()
-            if existing_txn and existing_txn.company_id == company.id and sub.status in ('active', 'authenticated'):
-                inv = InvoiceService.create_invoice_for_transaction(existing_txn, sub)
-                return {
-                    "success": True,
-                    "already_processed": True,
-                    "subscription_id": str(sub.id),
-                    "razorpay_subscription_id": sub.razorpay_subscription_id,
-                    "plan_id": sub.plan_id,
-                    "plan_name": sub.plan.name,
-                    "status": sub.status,
-                    "gateway_status": sub.gateway_status,
-                    "current_period_end": sub.current_period_end.isoformat(),
-                    "invoice_number": inv.invoice_number if inv else None,
-                }
-
-            # Determine initial period dates
-            p_start = (_ts_to_dt(rzp_sub.get("current_start")) if isinstance(rzp_sub, dict) else None) or (sub.start_at if is_future_start else now)
-            p_end = (_ts_to_dt(rzp_sub.get("current_end")) if isinstance(rzp_sub, dict) else None) or _compute_period_end(p_start, sub.plan)
-
-            is_auth_only = is_future_start or gateway_st == 'authenticated'
             if not is_auth_only:
-                # Supersede prior open subscriptions on this company before activating
                 Subscription.objects.filter(
                     company=company,
                     status__in=('active', 'cancelled', 'pending', 'past_due'),
@@ -442,22 +660,50 @@ class SubscriptionService:
                     updated_at=now,
                 )
                 sub.status = 'active'
-                sub.paid_count = max(1, int((rzp_sub.get("paid_count") if isinstance(rzp_sub, dict) else None) or 1))
+                sub.paid_count = max(1, int(rzp_sub.get("paid_count") or 1))
                 sub.remaining_count = max(0, sub.total_count - sub.paid_count)
-                sub.next_billing_at = (_ts_to_dt(rzp_sub.get("charge_at")) if isinstance(rzp_sub, dict) else None) or p_end
+                sub.next_billing_at = _ts_to_dt(rzp_sub.get("charge_at")) or p_end
+                sub.mandate_status = 'active'
             else:
                 sub.status = 'authenticated'
                 sub.next_billing_at = sub.start_at or p_start
+                sub.mandate_status = 'authenticated'
 
             sub.gateway_status = gateway_st
             sub.current_period_start = p_start
             sub.current_period_end = p_end
-            sub.charge_at = (_ts_to_dt(rzp_sub.get("charge_at")) if isinstance(rzp_sub, dict) else None) or sub.next_billing_at
+            sub.charge_at = _ts_to_dt(rzp_sub.get("charge_at")) or sub.next_billing_at
             if payment_method:
                 sub.payment_method_type = payment_method.lower()
-            sub.mandate_status = 'authenticated' if is_auth_only else 'active'
             sub.last_reconciled_at = now
             sub.save()
+
+            if is_auth_only:
+                txn, _ = cls._record_subscription_auth_locked(
+                    sub=sub,
+                    razorpay_payment_id=razorpay_payment_id,
+                    amount_paise=paid_amount,
+                    currency=paid_currency,
+                    razorpay_signature=razorpay_signature,
+                    payment_method=payment_method,
+                    payment_status=pay_status,
+                    user=user,
+                    activated_via="razorpay_subscription_checkout_auth",
+                )
+                return {
+                    "success": True,
+                    "auth_only": True,
+                    "subscription_id": str(sub.id),
+                    "razorpay_subscription_id": sub.razorpay_subscription_id,
+                    "plan_id": sub.plan_id,
+                    "plan_name": sub.plan.name,
+                    "status": sub.status,
+                    "gateway_status": sub.gateway_status,
+                    "current_period_end": sub.current_period_end.isoformat(),
+                    "next_billing_at": sub.next_billing_at.isoformat() if sub.next_billing_at else None,
+                    "invoice_number": None,
+                    "transaction_number": txn.transaction_number,
+                }
 
             txn, inv, _ = cls._record_subscription_charge_locked(
                 sub=sub,
@@ -467,16 +713,17 @@ class SubscriptionService:
                 razorpay_signature=razorpay_signature,
                 payment_method=payment_method,
                 razorpay_invoice_id=rzp_invoice_id,
-                transaction_type='subscription_auth' if is_auth_only else 'recurring_charge',
+                transaction_type='recurring_charge',
                 period_start=p_start,
                 period_end=p_end,
-                cycle_number=1,
+                cycle_number=max(1, int(sub.paid_count or 1)),
                 user=user,
                 activated_via="razorpay_subscription_checkout",
             )
 
             return {
                 "success": True,
+                "auth_only": False,
                 "subscription_id": str(sub.id),
                 "razorpay_subscription_id": sub.razorpay_subscription_id,
                 "plan_id": sub.plan_id,
@@ -593,10 +840,7 @@ class SubscriptionService:
             raise ValidationError(f"Plan '{plan_id}' does not exist.")
 
         now = timezone.now()
-        if plan.billing_interval == 'annual':
-            period_end = now + timedelta(days=365)
-        else:
-            period_end = now + timedelta(days=30)
+        period_end = _compute_period_end(now, plan)
 
         # Supersede prior active/cancelled subscriptions on this company to prevent split-brain active tiers
         Subscription.objects.filter(
@@ -778,18 +1022,33 @@ class SubscriptionService:
                 subscription_id=sub_lookup.razorpay_subscription_id,
                 cancel_at_cycle_end=cancel_at_cycle_end,
             )
+            if not isinstance(rzp_res, dict) or rzp_res.get("id") != sub_lookup.razorpay_subscription_id:
+                raise RazorpayAPIError("Razorpay returned an invalid cancellation response.")
+            gw_cancel_status = str(rzp_res.get("status") or "").lower()
+            if not cancel_at_cycle_end and gw_cancel_status not in ("cancelled", "completed"):
+                raise RazorpayAPIError(
+                    f"Razorpay did not confirm immediate cancellation (gateway status: '{gw_cancel_status or 'unknown'}')."
+                )
+            if cancel_at_cycle_end and gw_cancel_status not in ("active", "authenticated", "cancelled", "completed", "pending", "paused", "halted"):
+                raise RazorpayAPIError(
+                    f"Unexpected Razorpay status after scheduled cancellation: '{gw_cancel_status}'."
+                )
 
         with transaction.atomic():
             sub = Subscription.objects.select_for_update().get(id=sub_lookup.id, company=company)
             now = timezone.now()
+            gw_status = (rzp_res.get("status") if isinstance(rzp_res, dict) else None) or 'cancelled'
             sub.status = 'cancelled'
-            sub.gateway_status = (rzp_res.get("status") if isinstance(rzp_res, dict) else None) or 'cancelled'
+            sub.gateway_status = gw_status
             sub.cancel_at_cycle_end = bool(cancel_at_cycle_end)
             sub.cancelled_at = now
             sub.next_billing_at = None
             sub.mandate_status = 'cancelled'
             if not cancel_at_cycle_end:
-                sub.ended_at = now
+                sub.ended_at = _ts_to_dt(rzp_res.get("ended_at")) if isinstance(rzp_res, dict) else None
+                sub.ended_at = sub.ended_at or now
+            elif isinstance(rzp_res, dict) and rzp_res.get("ended_at"):
+                sub.ended_at = _ts_to_dt(rzp_res.get("ended_at"))
             meta = dict(sub.metadata or {})
             meta["cancellation_reason"] = reason or "Customer requested cancellation"
             meta["cancelled_by_user_id"] = str(user.id) if user else ""
@@ -829,11 +1088,17 @@ class SubscriptionService:
             raise ValidationError(err_msg.replace("upgraded or downgraded in-place", "paused"))
 
         rzp_res = RazorpayService.pause_subscription(sub_lookup.razorpay_subscription_id, pause_at="now")
+        if not isinstance(rzp_res, dict) or rzp_res.get("id") != sub_lookup.razorpay_subscription_id:
+            raise RazorpayAPIError("Razorpay returned an invalid pause response.")
+        gw_pause_status = str(rzp_res.get("status") or "").lower()
+        if gw_pause_status != "paused":
+            raise RazorpayAPIError(f"Razorpay did not confirm subscription pause (status: '{gw_pause_status or 'unknown'}').")
+
         with transaction.atomic():
             sub = Subscription.objects.select_for_update().get(id=sub_lookup.id)
             sub.status = 'paused'
-            sub.gateway_status = (rzp_res.get("status") if isinstance(rzp_res, dict) else None) or 'paused'
-            sub.paused_at = timezone.now()
+            sub.gateway_status = gw_pause_status
+            sub.paused_at = _ts_to_dt(rzp_res.get("paused_at")) or timezone.now()
             sub.mandate_status = 'paused'
             sub.save(update_fields=['status', 'gateway_status', 'paused_at', 'mandate_status', 'updated_at'])
 
@@ -855,10 +1120,16 @@ class SubscriptionService:
             raise ValidationError("No paused recurring subscription found to resume.")
 
         rzp_res = RazorpayService.resume_subscription(sub_lookup.razorpay_subscription_id, resume_at="now")
+        if not isinstance(rzp_res, dict) or rzp_res.get("id") != sub_lookup.razorpay_subscription_id:
+            raise RazorpayAPIError("Razorpay returned an invalid resume response.")
+        gw_resume_status = str(rzp_res.get("status") or "").lower()
+        if gw_resume_status != "active":
+            raise RazorpayAPIError(f"Razorpay did not confirm subscription resume (status: '{gw_resume_status or 'unknown'}').")
+
         with transaction.atomic():
             sub = Subscription.objects.select_for_update().get(id=sub_lookup.id)
             sub.status = 'active'
-            sub.gateway_status = (rzp_res.get("status") if isinstance(rzp_res, dict) else None) or 'active'
+            sub.gateway_status = gw_resume_status
             sub.paused_at = None
             sub.mandate_status = 'active'
             if isinstance(rzp_res, dict) and rzp_res.get("charge_at"):
@@ -918,6 +1189,10 @@ class SubscriptionService:
             update_payload["quantity"] = max(1, int(quantity))
 
         rzp_res = RazorpayService.update_subscription(sub_lookup.razorpay_subscription_id, update_payload)
+        if not isinstance(rzp_res, dict) or rzp_res.get("id") != sub_lookup.razorpay_subscription_id:
+            raise RazorpayAPIError("Razorpay returned an invalid subscription update response.")
+        if schedule_val == "now" and rzp_res.get("plan_id") and rzp_res.get("plan_id") != rzp_plan_id:
+            raise RazorpayAPIError("Razorpay did not apply the immediate plan update.")
 
         if new_plan.billing_interval != sub_lookup.plan.billing_interval:
             change_type = 'interval_change'
@@ -1029,7 +1304,11 @@ class SubscriptionService:
             sub.payment_method_type = str(rzp_sub["payment_method"]).lower()
 
         # Terminal states cannot be overwritten back to active/pending by stale events
-        if sub.status in ('cancelled', 'completed') and event_type not in ('subscription.completed',):
+        if sub.status in ('cancelled', 'completed') and event_type not in ('subscription.completed', 'subscription.cancelled'):
+            sub.last_reconciled_at = now
+            sub.save()
+            return
+        if sub.status == 'completed' and event_type == 'subscription.cancelled':
             sub.last_reconciled_at = now
             sub.save()
             return
@@ -1049,7 +1328,12 @@ class SubscriptionService:
                 if rzp_sub.get("current_end"):
                     sub.current_period_end = _ts_to_dt(rzp_sub["current_end"]) or sub.current_period_end
         elif event_type == 'subscription.pending' or (not event_type and gw_status == 'pending'):
-            # Do not overwrite active if current_end is already ahead of charge_at
+            # Do not let an out-of-order pending event from an older cycle downgrade a newer paid cycle
+            gw_paid_count = rzp_sub.get("paid_count")
+            if gw_paid_count is not None and int(gw_paid_count) < (sub.paid_count or 0):
+                sub.last_reconciled_at = now
+                sub.save()
+                return
             sub.status = 'pending'
             grace_days = EntitlementService.get_grace_days()
             if not sub.grace_until:
@@ -1263,8 +1547,11 @@ class SubscriptionService:
                 elif event_type == "invoice.paid" and locked_sub:
                     pay_id = str(invoice_entity.get("payment_id") or payment_entity.get("id") or "").strip()
                     inv_id = str(invoice_entity.get("id") or "").strip()
-                    amt = int(invoice_entity.get("amount_paid") or invoice_entity.get("amount") or locked_sub.plan.total_amount_paise)
+                    qty = max(1, int(locked_sub.quantity or 1))
+                    amt = int(invoice_entity.get("amount_paid") or invoice_entity.get("amount") or (locked_sub.plan.total_amount_paise * qty))
                     curr = str(invoice_entity.get("currency") or locked_sub.plan.currency).upper()
+                    p_start = _ts_to_dt(invoice_entity.get("billing_start")) or locked_sub.current_period_start
+                    p_end = _ts_to_dt(invoice_entity.get("billing_end")) or locked_sub.current_period_end
                     if pay_id:
                         cls._record_subscription_charge_locked(
                             sub=locked_sub,
@@ -1273,6 +1560,8 @@ class SubscriptionService:
                             currency=curr,
                             razorpay_invoice_id=inv_id,
                             transaction_type='recurring_charge',
+                            period_start=p_start,
+                            period_end=p_end,
                             activated_via="razorpay_webhook_invoice_paid",
                         )
 
@@ -1389,12 +1678,20 @@ class SubscriptionService:
             locked_sub = Subscription.objects.select_for_update().select_related('plan').get(id=sub.id)
             cls._apply_subscription_snapshot_locked(locked_sub, rzp_sub)
 
+            if locked_sub.status in ('active', 'authenticated') and isinstance(locked_sub.metadata, dict):
+                if "pending_checkout_verification" in locked_sub.metadata:
+                    meta = dict(locked_sub.metadata)
+                    meta.pop("pending_checkout_verification", None)
+                    locked_sub.metadata = meta
+                    locked_sub.save(update_fields=['metadata', 'updated_at'])
+
             items = invoices_res.get("items", []) if isinstance(invoices_res, dict) else []
             repaired_invoices = 0
-            for inv_item in items:
+            qty = max(1, int(locked_sub.quantity or 1))
+            for idx, inv_item in enumerate(items, start=1):
                 if str(inv_item.get("status") or "").lower() == "paid" and inv_item.get("payment_id"):
                     pay_id = str(inv_item["payment_id"])
-                    amt = int(inv_item.get("amount_paid") or inv_item.get("amount") or locked_sub.plan.total_amount_paise)
+                    amt = int(inv_item.get("amount_paid") or inv_item.get("amount") or (locked_sub.plan.total_amount_paise * qty))
                     curr = str(inv_item.get("currency") or locked_sub.plan.currency).upper()
                     p_start = _ts_to_dt(inv_item.get("billing_start")) or locked_sub.current_period_start
                     p_end = _ts_to_dt(inv_item.get("billing_end")) or locked_sub.current_period_end
@@ -1406,6 +1703,7 @@ class SubscriptionService:
                         razorpay_invoice_id=str(inv_item.get("id") or ""),
                         period_start=p_start,
                         period_end=p_end,
+                        cycle_number=idx,
                         activated_via="razorpay_reconciliation_job",
                     )
                     if created_new:

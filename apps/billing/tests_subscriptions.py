@@ -112,7 +112,13 @@ class RazorpayRecurringSubscriptionTests(TestCase):
             "amount": amount,
             "currency": "INR",
             "method": payment_method,
+            "subscription_id": sub_id,
             "invoice_id": f"inv_{pid}",
+        }
+        mock_client.invoice.fetch.side_effect = lambda iid: {
+            "id": iid,
+            "subscription_id": sub_id,
+            "status": "paid",
         }
         mock_client.subscription.edit.side_effect = lambda sid, data: {
             "id": sid,
@@ -509,3 +515,309 @@ class RazorpayRecurringSubscriptionTests(TestCase):
         inv = BillingInvoice.objects.get(razorpay_invoice_id="inv_missed_1")
         self.assertEqual(inv.status, "refunded")
         self.assertTrue(inv.credit_note_number.startswith("SL-CN-"))
+
+
+@override_settings(
+    RAZORPAY_KEY_ID="rzp_test_unit_test_key",
+    RAZORPAY_KEY_SECRET="unit_test_secret_key_value",
+    RAZORPAY_WEBHOOK_SECRET="unit_test_webhook_secret",
+)
+class RazorpayCertificationRemediationTests(TestCase):
+    """
+    Targeted certification suite verifying P0/P1 remediations:
+    - Fail-closed verify_subscription_checkout (gateway timeouts, failed/refunded/authorized, mismatch, unrelated, retry)
+    - Calendar-aware _compute_period_end (Jan 31, leap/non-leap Feb, quarterly, annual, UTC/local)
+    - Auth-only vs recurring charge separation
+    - Lifecycle & webhook out-of-order / recovery durability
+    """
+
+    def setUp(self):
+        EntitlementService.sync_default_plans()
+        self.user = User.objects.create_user(
+            email="certowner@teststore.in",
+            password="StrongPassword123!",
+            first_name="Cert",
+            last_name="Owner",
+            role="OWNER",
+            email_verified=True,
+        )
+        self.company = Company.objects.create(
+            name="Cert Test Store Pvt Ltd",
+            gstin="09AAACT2727Q1ZP",
+            state_code="09",
+            state_name="Uttar Pradesh",
+            email="certowner@teststore.in",
+        )
+        UserCompany.objects.create(user=self.user, company=self.company, role="OWNER")
+        self.other_company = Company.objects.create(
+            name="Unrelated Store Pvt Ltd",
+            gstin="27AABCT1234D1ZR",
+            state_code="27",
+            state_name="Maharashtra",
+            email="othercert@teststore.in",
+        )
+        self.plan = SubscriptionPlan.objects.get(id="growth_monthly")
+        self.sub = Subscription.objects.create(
+            company=self.company,
+            user=self.user,
+            plan=self.plan,
+            billing_interval="monthly",
+            subscription_mode="recurring",
+            razorpay_subscription_id="sub_cert_001",
+            razorpay_plan_id="plan_cert_gm",
+            status="created",
+            total_count=120,
+            remaining_count=120,
+            current_period_end=timezone.now() + timedelta(days=30),
+        )
+
+    def _assert_no_paid_artifacts(self):
+        self.assertEqual(PaymentTransaction.objects.filter(company=self.company, status="captured").count(), 0)
+        self.assertEqual(SubscriptionPeriod.objects.filter(company=self.company, status="paid").count(), 0)
+        self.assertEqual(BillingInvoice.objects.filter(company=self.company).count(), 0)
+        ent = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertFalse(ent["has_paid_access"])
+
+    def _mock_gateway(self, payment_payload, sub_payload, invoice_payload=None):
+        mock_client = MagicMock()
+        if isinstance(payment_payload, Exception):
+            mock_client.payment.fetch.side_effect = payment_payload
+        else:
+            mock_client.payment.fetch.side_effect = lambda pid: payment_payload
+        if isinstance(sub_payload, Exception):
+            mock_client.subscription.fetch.side_effect = sub_payload
+        else:
+            mock_client.subscription.fetch.side_effect = lambda sid: sub_payload
+        if invoice_payload is not None:
+            mock_client.invoice.fetch.side_effect = lambda iid: invoice_payload
+        return mock_client
+
+    # --- P0: Fail-Closed Verify Tests ---
+    def test_verify_fails_closed_on_payment_fetch_timeout_and_allows_retry(self):
+        import requests
+        sig = RazorpayService.compute_subscription_signature("sub_cert_001", "pay_timeout_1")
+        failing_client = self._mock_gateway(
+            requests.exceptions.ReadTimeout("timeout"),
+            {"id": "sub_cert_001", "status": "active"},
+        )
+        from apps.billing.services.razorpay_service import RazorpayAPIError
+        with patch.object(RazorpayService, "get_client", return_value=failing_client):
+            with self.assertRaises(RazorpayAPIError):
+                SubscriptionService.verify_subscription_checkout(
+                    self.company, self.user, "sub_cert_001", "pay_timeout_1", sig
+                )
+
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.status, "created")
+        self.assertEqual(self.sub.mandate_status, "verification_pending")
+        self.assertIn("pending_checkout_verification", self.sub.metadata)
+        self._assert_no_paid_artifacts()
+
+        # Retry after gateway recovers
+        now_ts = int(timezone.now().timestamp())
+        end_ts = int((timezone.now() + timedelta(days=30)).timestamp())
+        recover_client = self._mock_gateway(
+            {"id": "pay_timeout_1", "status": "captured", "amount": 19942, "currency": "INR", "method": "card", "subscription_id": "sub_cert_001", "invoice_id": "inv_retry_1"},
+            {"id": "sub_cert_001", "status": "active", "paid_count": 1, "remaining_count": 119, "current_start": now_ts, "current_end": end_ts, "charge_at": end_ts},
+        )
+        with patch.object(RazorpayService, "get_client", return_value=recover_client):
+            res = SubscriptionService.verify_subscription_checkout(
+                self.company, self.user, "sub_cert_001", "pay_timeout_1", sig
+            )
+        self.assertTrue(res["success"])
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.status, "active")
+        self.assertNotIn("pending_checkout_verification", self.sub.metadata)
+        self.assertEqual(PaymentTransaction.objects.filter(company=self.company, status="captured").count(), 1)
+        self.assertEqual(SubscriptionPeriod.objects.filter(company=self.company, status="paid").count(), 1)
+        self.assertEqual(BillingInvoice.objects.filter(company=self.company).count(), 1)
+
+    def test_verify_fails_closed_on_subscription_fetch_timeout(self):
+        import requests
+        from apps.billing.services.razorpay_service import RazorpayAPIError
+        sig = RazorpayService.compute_subscription_signature("sub_cert_001", "pay_sub_timeout")
+        failing_client = self._mock_gateway(
+            {"id": "pay_sub_timeout", "status": "captured", "amount": 19942, "currency": "INR", "subscription_id": "sub_cert_001"},
+            requests.exceptions.ConnectTimeout("sub fetch timeout"),
+        )
+        with patch.object(RazorpayService, "get_client", return_value=failing_client):
+            with self.assertRaises(RazorpayAPIError):
+                SubscriptionService.verify_subscription_checkout(
+                    self.company, self.user, "sub_cert_001", "pay_sub_timeout", sig
+                )
+        self._assert_no_paid_artifacts()
+
+    def test_verify_rejects_failed_refunded_uncaptured_unrelated_mismatch_and_wrong_company(self):
+        from rest_framework.exceptions import ValidationError
+        now_ts = int(timezone.now().timestamp())
+        end_ts = int((timezone.now() + timedelta(days=30)).timestamp())
+        sub_ok = {"id": "sub_cert_001", "status": "active", "paid_count": 1, "current_start": now_ts, "current_end": end_ts}
+
+        bad_payments = [
+            ("pay_fail", {"id": "pay_fail", "status": "failed", "amount": 19942, "currency": "INR", "subscription_id": "sub_cert_001"}),
+            ("pay_ref", {"id": "pay_ref", "status": "refunded", "amount": 19942, "currency": "INR", "subscription_id": "sub_cert_001"}),
+            ("pay_auth_only", {"id": "pay_auth_only", "status": "authorized", "amount": 19942, "currency": "INR", "subscription_id": "sub_cert_001"}),
+            ("pay_unrel_sub", {"id": "pay_unrel_sub", "status": "captured", "amount": 19942, "currency": "INR", "subscription_id": "sub_OTHER"}),
+            ("pay_no_link", {"id": "pay_no_link", "status": "captured", "amount": 19942, "currency": "INR", "order_id": "order_123"}),
+            ("pay_amt_bad", {"id": "pay_amt_bad", "status": "captured", "amount": 100, "currency": "INR", "subscription_id": "sub_cert_001"}),
+            ("pay_curr_bad", {"id": "pay_curr_bad", "status": "captured", "amount": 19942, "currency": "USD", "subscription_id": "sub_cert_001"}),
+        ]
+        for pid, pay_data in bad_payments:
+            sig = RazorpayService.compute_subscription_signature("sub_cert_001", pid)
+            mc = self._mock_gateway(pay_data, sub_ok)
+            with patch.object(RazorpayService, "get_client", return_value=mc):
+                with self.assertRaises(ValidationError, msg=f"Should reject {pid}"):
+                    SubscriptionService.verify_subscription_checkout(
+                        self.company, self.user, "sub_cert_001", pid, sig
+                    )
+            self._assert_no_paid_artifacts()
+
+        # Wrong company
+        sig_wc = RazorpayService.compute_subscription_signature("sub_cert_001", "pay_wc")
+        with self.assertRaises(ValidationError):
+            SubscriptionService.verify_subscription_checkout(
+                self.other_company, self.user, "sub_cert_001", "pay_wc", sig_wc
+            )
+
+    # --- P1: Calendar-Aware Period Calculation Tests ---
+    def test_calendar_aware_compute_period_end_boundaries(self):
+        from datetime import datetime, timezone as dt_tz
+        from apps.billing.services.subscription_service import _compute_period_end
+
+        monthly_plan = SubscriptionPlan.objects.get(id="growth_monthly")
+        quarterly_plan = SubscriptionPlan.objects.get(id="growth_quarterly")
+        annual_plan = SubscriptionPlan.objects.get(id="growth")
+
+        # Jan -> Feb (normal)
+        d1 = datetime(2025, 1, 15, 10, 30, tzinfo=dt_tz.utc)
+        self.assertEqual(_compute_period_end(d1, monthly_plan), datetime(2025, 2, 15, 10, 30, tzinfo=dt_tz.utc))
+        # Jan 31 -> Feb 28 (non-leap) and Feb 29 (leap)
+        d_jan31_nonleap = datetime(2025, 1, 31, 12, 0, tzinfo=dt_tz.utc)
+        self.assertEqual(_compute_period_end(d_jan31_nonleap, monthly_plan), datetime(2025, 2, 28, 12, 0, tzinfo=dt_tz.utc))
+        d_jan31_leap = datetime(2024, 1, 31, 12, 0, tzinfo=dt_tz.utc)
+        self.assertEqual(_compute_period_end(d_jan31_leap, monthly_plan), datetime(2024, 2, 29, 12, 0, tzinfo=dt_tz.utc))
+        # Quarterly boundaries
+        self.assertEqual(_compute_period_end(d_jan31_nonleap, quarterly_plan), datetime(2025, 4, 30, 12, 0, tzinfo=dt_tz.utc))
+        # Annual leap year boundaries
+        d_feb29 = datetime(2024, 2, 29, 18, 45, tzinfo=dt_tz.utc)
+        end_ann = _compute_period_end(d_feb29, annual_plan)
+        self.assertEqual(end_ann, datetime(2025, 2, 28, 18, 45, tzinfo=dt_tz.utc))
+        self.assertTrue(timezone.is_aware(end_ann))
+        # UTC -> Asia/Kolkata local date conversion (18:45 UTC + 05:30 = next day 00:15 IST)
+        from zoneinfo import ZoneInfo
+        self.assertEqual(timezone.localdate(end_ann, timezone=ZoneInfo("Asia/Kolkata")).isoformat(), "2025-03-01")
+
+    # --- P1: Authentication vs Recurring Charge Separation ---
+    def test_auth_only_payment_does_not_create_paid_period_or_invoice(self):
+        self.sub.start_at = timezone.now() + timedelta(days=7)
+        self.sub.save(update_fields=["start_at"])
+        sig = RazorpayService.compute_subscription_signature("sub_cert_001", "pay_auth_500")
+        mc = self._mock_gateway(
+            {"id": "pay_auth_500", "status": "captured", "amount": 500, "currency": "INR", "method": "upi", "subscription_id": "sub_cert_001"},
+            {"id": "sub_cert_001", "status": "authenticated", "paid_count": 0, "remaining_count": 120},
+        )
+        with patch.object(RazorpayService, "get_client", return_value=mc):
+            res = SubscriptionService.verify_subscription_checkout(
+                self.company, self.user, "sub_cert_001", "pay_auth_500", sig
+            )
+        self.assertTrue(res["auth_only"])
+        self.assertIsNone(res["invoice_number"])
+        self.assertEqual(PaymentTransaction.objects.filter(company=self.company, transaction_type="subscription_auth").count(), 1)
+        self.assertEqual(SubscriptionPeriod.objects.filter(subscription=self.sub).count(), 0)
+        self.assertEqual(BillingInvoice.objects.filter(company=self.company).count(), 0)
+        self.assertFalse(EntitlementService.get_company_entitlements(self.company.id)["has_paid_access"])
+
+        # Real cycle #1 charge lands later via subscription.charged webhook -> creates Cycle #1 period + invoice
+        now_ts = int(timezone.now().timestamp())
+        end_ts = int((timezone.now() + timedelta(days=30)).timestamp())
+        payload = {
+            "event": "subscription.charged",
+            "payload": {
+                "subscription": {"entity": {"id": "sub_cert_001", "status": "active", "paid_count": 1, "remaining_count": 119, "current_start": now_ts, "current_end": end_ts, "charge_at": end_ts}},
+                "payment": {"entity": {"id": "pay_cycle_1", "status": "captured", "amount": 19942, "currency": "INR", "method": "upi", "invoice_id": "inv_c1"}},
+            },
+        }
+        raw = json.dumps(payload).encode("utf-8")
+        wh_sig = RazorpayService.compute_webhook_signature(raw)
+        SubscriptionService.process_webhook_event(payload, wh_sig, raw, header_event_id="evt_auth_then_c1")
+        self.assertEqual(SubscriptionPeriod.objects.filter(subscription=self.sub, cycle_number=1, status="paid").count(), 1)
+        self.assertEqual(BillingInvoice.objects.filter(company=self.company, cycle_number=1, status="paid").count(), 1)
+        self.assertTrue(EntitlementService.get_company_entitlements(self.company.id)["has_paid_access"])
+
+
+@override_settings(
+    RAZORPAY_KEY_ID="rzp_test_unit_test_key",
+    RAZORPAY_KEY_SECRET="unit_test_secret_key_value",
+)
+class InvoiceConcurrencyTests(TestCase):
+    """
+    Verifies InvoiceSequence initialization, rollback safety, and multi-threaded concurrent
+    invoice & credit-note numbering (especially on PostgreSQL READ COMMITTED).
+    """
+
+    def test_invoice_sequence_uniqueness_and_rollback_safety(self):
+        from django.db import transaction
+        from apps.billing.services.invoice_service import InvoiceService
+        from apps.billing.models import InvoiceSequence
+
+        with transaction.atomic():
+            n1 = InvoiceService.generate_invoice_number("SL-INV")
+            n2 = InvoiceService.generate_invoice_number("SL-INV")
+            c1 = InvoiceService.generate_invoice_number("SL-CN")
+        self.assertNotEqual(n1, n2)
+        self.assertTrue(n1.endswith("-0001"))
+        self.assertTrue(n2.endswith("-0002"))
+        self.assertTrue(c1.endswith("-0001"))
+        self.assertEqual(InvoiceSequence.objects.count(), 2)
+
+        # Rollback inside savepoint must restore sequence counter cleanly
+        try:
+            with transaction.atomic():
+                _ = InvoiceService.generate_invoice_number("SL-INV")
+                raise RuntimeError("Simulated rollback")
+        except RuntimeError:
+            pass
+
+        with transaction.atomic():
+            n3 = InvoiceService.generate_invoice_number("SL-INV")
+        self.assertTrue(n3.endswith("-0003"))
+
+
+from django.test import TransactionTestCase
+
+
+class PostgresInvoiceConcurrencyTransactionTests(TransactionTestCase):
+    """
+    Real multi-threaded TransactionTestCase exercising concurrent PostgreSQL row locks
+    on an initially empty InvoiceSequence table.
+    """
+
+    def test_concurrent_threads_allocate_unique_invoice_and_credit_note_numbers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from django.db import connection, connections, transaction
+        from apps.billing.services.invoice_service import InvoiceService
+        from apps.billing.models import InvoiceSequence
+
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL concurrency test skipped on non-PostgreSQL backend")
+
+        InvoiceSequence.objects.all().delete()
+
+        def _worker(_idx):
+            connections.close_all()
+            with transaction.atomic():
+                inv_num = InvoiceService.generate_invoice_number("SL-INV")
+                cn_num = InvoiceService.generate_invoice_number("SL-CN")
+            connections.close_all()
+            return inv_num, cn_num
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(_worker, range(8)))
+
+        inv_nums = [r[0] for r in results]
+        cn_nums = [r[1] for r in results]
+        self.assertEqual(len(set(inv_nums)), 8, f"Duplicate invoice numbers: {inv_nums}")
+        self.assertEqual(len(set(cn_nums)), 8, f"Duplicate credit-note numbers: {cn_nums}")
+        self.assertEqual(sorted(int(x.split("-")[-1]) for x in inv_nums), list(range(1, 9)))
+        self.assertEqual(sorted(int(x.split("-")[-1]) for x in cn_nums), list(range(1, 9)))
+

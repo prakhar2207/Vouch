@@ -447,3 +447,20 @@ class PlanChangeHistory(models.Model):
 
     def __str__(self):
         return f"{self.from_plan_id} -> {self.to_plan_id} ({self.status})"
+
+
+class InvoiceSequence(models.Model):
+    """
+    Dedicated concurrency-safe numbering counter per invoice/credit-note monthly series.
+    Prevents race conditions under PostgreSQL READ COMMITTED when generating sequential numbers.
+    """
+    series_key = models.CharField(max_length=32, primary_key=True)
+    last_seq = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Invoice Sequence'
+        verbose_name_plural = 'Invoice Sequences'
+
+    def __str__(self):
+        return f"{self.series_key}: {self.last_seq}"

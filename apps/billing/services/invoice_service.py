@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Optional, Tuple
 from django.conf import settings
 from django.utils import timezone
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
@@ -20,7 +20,7 @@ from reportlab.platypus import (
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 
-from apps.billing.models import BillingInvoice, Subscription, PaymentTransaction
+from apps.billing.models import BillingInvoice, InvoiceSequence, Subscription, PaymentTransaction
 
 logger = logging.getLogger(__name__)
 
@@ -33,39 +33,50 @@ class InvoiceService:
     @classmethod
     def generate_invoice_number(cls, prefix_code: str = "SL-INV") -> str:
         """
-        Generates sequentially increasing invoice/credit-note number under row lock:
-        SL-INV-{YYYY}{MM}-{seq:04d}
+        Generates sequentially increasing invoice/credit-note number using a dedicated
+        locked InvoiceSequence row per monthly series: SL-INV-{YYYY}{MM}-{seq:04d}.
+        Safe under PostgreSQL READ COMMITTED concurrency even when the table is empty.
         Must be called inside transaction.atomic().
         """
         now = timezone.now()
-        prefix = f"{prefix_code}-{now.year}{now.month:02d}-"
-        if prefix_code == "SL-CN":
-            last_obj = (
-                BillingInvoice.objects.select_for_update()
-                .filter(credit_note_number__startswith=prefix)
-                .order_by('-credit_note_number')
-                .first()
-            )
-            last_str = last_obj.credit_note_number if last_obj else ""
-        else:
-            last_obj = (
-                BillingInvoice.objects.select_for_update()
-                .filter(invoice_number__startswith=prefix)
-                .order_by('-invoice_number')
-                .first()
-            )
-            last_str = last_obj.invoice_number if last_obj else ""
+        series_key = f"{prefix_code}-{now.year}{now.month:02d}"
+        prefix = f"{series_key}-"
 
-        if last_str:
-            try:
-                last_seq = int(last_str.split('-')[-1])
-                seq = last_seq + 1
-            except Exception:
-                seq = 1
-        else:
-            seq = 1
+        # Ensure the counter row exists without failing under concurrent first-ever inserts
+        try:
+            with transaction.atomic():
+                InvoiceSequence.objects.create(series_key=series_key, last_seq=0)
+        except IntegrityError:
+            pass
 
-        return f"{prefix}{seq:04d}"
+        seq_obj = InvoiceSequence.objects.select_for_update().get(series_key=series_key)
+
+        # Backfill from any historical BillingInvoice rows if this series counter was just initialized
+        if seq_obj.last_seq == 0:
+            if prefix_code == "SL-CN":
+                last_obj = (
+                    BillingInvoice.objects.filter(credit_note_number__startswith=prefix)
+                    .order_by('-credit_note_number')
+                    .first()
+                )
+                last_str = last_obj.credit_note_number if last_obj else ""
+            else:
+                last_obj = (
+                    BillingInvoice.objects.filter(invoice_number__startswith=prefix)
+                    .order_by('-invoice_number')
+                    .first()
+                )
+                last_str = last_obj.invoice_number if last_obj else ""
+
+            if last_str:
+                try:
+                    seq_obj.last_seq = int(last_str.split('-')[-1])
+                except Exception:
+                    seq_obj.last_seq = 0
+
+        seq_obj.last_seq += 1
+        seq_obj.save(update_fields=['last_seq', 'updated_at'])
+        return f"{prefix}{seq_obj.last_seq:04d}"
 
     @classmethod
     def create_invoice_for_transaction(
@@ -81,6 +92,9 @@ class InvoiceService:
         Creates a BillingInvoice record and generates its PDF idempotently.
         Safe under concurrent webhook deliveries via transaction.atomic() + select_for_update().
         """
+        if transaction_obj.transaction_type == 'subscription_auth':
+            raise ValueError("Authentication-only transactions cannot generate a paid recurring BillingInvoice.")
+
         clean_rzp_inv = (razorpay_invoice_id or transaction_obj.razorpay_invoice_id or "").strip() or None
 
         with transaction.atomic():
@@ -108,8 +122,9 @@ class InvoiceService:
 
             # Base taxable amount vs 18% GST split
             total_paise = transaction_obj.amount_paise
-            if plan and total_paise == plan.total_amount_paise:
-                taxable_paise = plan.base_amount_paise
+            qty = max(1, int(sub.quantity or 1)) if sub else 1
+            if plan and total_paise == plan.total_amount_paise * qty:
+                taxable_paise = plan.base_amount_paise * qty
             else:
                 taxable_paise = int(round(total_paise / 1.18))
             tax_paise = total_paise - taxable_paise
