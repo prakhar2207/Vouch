@@ -149,8 +149,10 @@ class QRSessionManager:
                 self.used_nonces.add(payload.nonce)
                 nonce_consumed = True
 
-        # 5. Bootstrap the EDI State Machine
-        session = EdiStateMachine(session_id=payload.session_id)
+        # 5. Legacy QR bootstrap is only a local negotiation preview. Durable
+        # sessions must be created through the authenticated handshake API,
+        # which binds current company membership and registered devices.
+        session = EdiStateMachine(session_id=payload.session_id, persist=False)
         
         # Advance through discovery since the QR *is* the discovery.
         session.advance(EdiState.CAPABILITY_EXCHANGE)

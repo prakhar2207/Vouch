@@ -177,9 +177,9 @@ class GSTReconciliationService:
 
                         has_pending = Notification.objects.filter(
                             user=user,
-                            link="/settings",
-                            is_read=False,
-                            title__icontains="GST Portal"
+                            company=company,
+                            event_type="GST_PORTAL_SESSION_RESET",
+                            resolved_at__isnull=True,
                         ).exists()
                         if not has_pending:
                             gstin_tag = f" for {registration.gstin}" if (registration and registration.gstin) else ""
@@ -190,7 +190,14 @@ class GSTReconciliationService:
                                     f"Your government GST Portal session{gstin_tag} has expired or was reset by the GST Portal. "
                                     f"Please reconnect with OTP in Settings to continue syncing returns."
                                 ),
-                                link="/settings"
+                                link="/settings",
+                                company=company,
+                                event_type="GST_PORTAL_SESSION_RESET",
+                                event_key=f"gst-session-reset:{company.pk}:{registration.pk if registration else 'company'}:{timezone.localdate().isoformat()}",
+                                severity="warning",
+                                category="gst",
+                                related_object_type="GSTRegistration" if registration else "Company",
+                                related_object_id=registration.pk if registration else company.pk,
                             )
                     except Exception as ex:
                         logger.warning(f"Failed to dispatch GST session expiry notification: {ex}")

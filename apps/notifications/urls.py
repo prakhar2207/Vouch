@@ -3,6 +3,7 @@ from .views import (
     PushSubscriptionAPIView,
     NotificationListAPIView,
     NotificationMarkReadAPIView,
+    NotificationLifecycleAPIView,
     NotificationPreferencesAPIView,
     SecureInvoicePublicView,
     EmailDeliveryLogListView,
@@ -15,6 +16,7 @@ urlpatterns = [
     path('', NotificationListAPIView.as_view(), name='notification_list'),
     path('mark-read/', NotificationMarkReadAPIView.as_view(), name='notification_mark_read_all'),
     path('<int:pk>/mark-read/', NotificationMarkReadAPIView.as_view(), name='notification_mark_read'),
+    path('<int:pk>/<str:action>/', NotificationLifecycleAPIView.as_view(), name='notification_lifecycle'),
 
     # Company Notification Preferences
     path('preferences/', NotificationPreferencesAPIView.as_view(), name='notification_preferences'),

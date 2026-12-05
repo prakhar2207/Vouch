@@ -1,6 +1,7 @@
 import datetime
 from decimal import Decimal
 from typing import Dict, Any, List, Optional
+from django.db import transaction
 from django.db.models import Sum, Count, Q, Avg, F
 from django.utils import timezone
 
@@ -83,6 +84,7 @@ class AccountingIntegrityEngine:
         return finding
 
     @classmethod
+    @transaction.atomic
     def run_all_checks(cls, company: Company) -> Dict[str, Any]:
         """
         Runs all 11 integrity checks for a company and generates/updates AccountingFinding records.
@@ -90,6 +92,7 @@ class AccountingIntegrityEngine:
         """
         # Prefetch ALL unresolved findings for this company in 1 single query
         existing_findings_list = list(AccountingFinding.objects.filter(company=company, is_resolved=False))
+        prior_severity_by_id = {f.id: f.severity for f in existing_findings_list}
         existing_findings_map: Dict[Any, Any] = {
             f.title: f for f in existing_findings_list
         }
@@ -142,6 +145,36 @@ class AccountingIntegrityEngine:
                 is_resolved=True,
                 resolved_at=timezone.now()
             )
+
+            # Resolve only alerts tied to findings the authoritative scan resolved.
+            from apps.notifications.models import Notification
+            Notification.objects.filter(
+                company=company, event_type="BOOKS_HEALTH_FINDING",
+                related_object_type="AccountingFinding", related_object_id__in=[str(i) for i in stale_ids],
+                resolved_at__isnull=True,
+            ).update(resolved_at=timezone.now())
+
+        # Emit alerts on first detection or severity escalation, never on each report poll.
+        severity_rank = {"INFO": 0, "WARNING": 1, "CRITICAL": 2}
+        alertable = [
+            f for f in findings
+            if not f.is_resolved and f.severity in ("WARNING", "CRITICAL")
+            and (f.id not in prior_severity_by_id or severity_rank.get(f.severity, 0) > severity_rank.get(prior_severity_by_id.get(f.id), 0))
+        ]
+        if alertable:
+            from apps.notifications.services import NotificationService
+            recipients = list(company.users.filter(role__in=["OWNER", "ADMIN", "CA"], user__is_active=True).select_related("user"))
+            for finding in alertable:
+                for membership in recipients:
+                    NotificationService.send_notification(
+                        user=membership.user, company=company,
+                        event_type="BOOKS_HEALTH_FINDING",
+                        event_key=f"books-health:{finding.pk}",
+                        title=f"Books Health: {finding.title}", message=finding.description,
+                        link=f"/health?finding={finding.pk}", severity=finding.severity.lower(),
+                        category="accounting", related_object_type="AccountingFinding",
+                        related_object_id=finding.pk,
+                    )
 
         # Calculate transparent Bookkeeping Health Score
         score_data = cls.calculate_health_score(company, findings, unresolved_bank=unresolved_bank)

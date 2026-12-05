@@ -128,7 +128,14 @@ class EDIService:
                             user=uc.user,
                             title="New Inward EDI Request",
                             message=f"{voucher.company.name} sent you a purchase bill request (#{voucher.voucher_number}) for ₹{voucher.total_amount:,.2f}.",
-                            link="/network/inbox"
+                            link="/network/inbox",
+                            company=target_company,
+                            event_type="EDI_INWARD_REQUEST",
+                            event_key=f"edi-inward-request:{inward_req.pk}",
+                            severity="warning",
+                            category="edi",
+                            related_object_type="InwardVoucherRequest",
+                            related_object_id=inward_req.pk,
                         )
                     except Exception as inner_e:
                         logger.warning(f"Could not dispatch push notification to user {uc.user_id}: {inner_e}")

@@ -2,6 +2,7 @@ import logging
 from django.conf import settings
 from django.http import HttpResponse
 from django.utils import timezone
+from django.db.models import Case, When, Value, IntegerField
 
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated, AllowAny
@@ -98,47 +99,117 @@ class PushSubscriptionAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        import re
         sub_info = request.data
         endpoint = sub_info.get('endpoint')
         keys = sub_info.get('keys', {})
         p256dh = keys.get('p256dh')
         auth = keys.get('auth')
 
-        if not endpoint or not p256dh or not auth:
+        if (not isinstance(endpoint, str) or not endpoint.startswith('https://') or len(endpoint) > 500
+                or not isinstance(p256dh, str) or not re.fullmatch(r'[A-Za-z0-9_-]{40,120}', p256dh)
+                or not isinstance(auth, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', auth)):
             return Response({'error': 'Invalid subscription info'}, status=status.HTTP_400_BAD_REQUEST)
 
         sub, created = PushSubscription.objects.update_or_create(
             user=request.user,
             endpoint=endpoint,
-            defaults={'p256dh': p256dh, 'auth': auth}
+            defaults={'p256dh': p256dh, 'auth': auth, 'is_active': True}
         )
         return Response({'success': True, 'created': created})
+
+    def delete(self, request):
+        endpoint = request.data.get('endpoint')
+        if not endpoint:
+            return Response({'error': 'endpoint is required'}, status=status.HTTP_400_BAD_REQUEST)
+        PushSubscription.objects.filter(user=request.user, endpoint=endpoint).update(is_active=False)
+        return Response({'success': True})
 
 
 class NotificationListAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        notifs = Notification.objects.filter(user=request.user)[:50]
+        company, err_resp = _resolve_authorized_company(request)
+        if err_resp:
+            return err_resp
+        base = Notification.objects.filter(user=request.user, company=company).select_related('company')
+        try:
+            page = max(1, int(request.query_params.get('page', 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = min(max(int(request.query_params.get('page_size', 30)), 1), 100)
+        except (TypeError, ValueError):
+            page_size = 30
+        total = base.count()
+        unread_count = base.filter(is_read=False, dismissed_at__isnull=True).count()
+        notifs = base.order_by(
+            Case(When(dismissed_at__isnull=True, then=Value(0)), default=Value(1), output_field=IntegerField()),
+            Case(When(resolved_at__isnull=True, then=Value(0)), default=Value(1), output_field=IntegerField()),
+            Case(When(severity='critical', then=Value(0)), When(severity='warning', then=Value(1)), default=Value(2), output_field=IntegerField()),
+            '-created_at', '-id',
+        )[(page - 1) * page_size:page * page_size]
         data = [{
             'id': n.id,
+            'company_id': str(n.company_id),
+            'company_name': n.company.name,
+            'event_type': n.event_type,
+            'severity': n.severity,
+            'category': n.category,
+            'related_object_type': n.related_object_type,
+            'related_object_id': n.related_object_id,
             'title': n.title,
             'message': n.message,
-            'link': n.link,
+            'link': n.link if isinstance(n.link, str) and n.link.startswith('/') and not n.link.startswith('//') and '\\' not in n.link else '/dashboard',
             'is_read': n.is_read,
-            'created_at': n.created_at.isoformat()
+            'read_at': n.read_at.isoformat() if n.read_at else None,
+            'resolved_at': n.resolved_at.isoformat() if n.resolved_at else None,
+            'dismissed_at': n.dismissed_at.isoformat() if n.dismissed_at else None,
+            'push_status': n.push_status,
+            'created_at': n.created_at.isoformat(),
         } for n in notifs]
-        return Response(data)
+        return Response({'count': total, 'unread_count': unread_count, 'page': page, 'page_size': page_size, 'results': data})
 
 
 class NotificationMarkReadAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk=None):
+        company, err_resp = _resolve_authorized_company(request)
+        if err_resp:
+            return err_resp
+        now = timezone.now()
         if pk:
-            Notification.objects.filter(user=request.user, id=pk).update(is_read=True)
+            updated = Notification.objects.filter(user=request.user, company=company, id=pk).update(is_read=True, read_at=now)
+            if not updated:
+                return Response({'error': 'Notification not found'}, status=status.HTTP_404_NOT_FOUND)
         else:
-            Notification.objects.filter(user=request.user).update(is_read=True)
+            Notification.objects.filter(user=request.user, company=company, is_read=False).update(is_read=True, read_at=now)
+        return Response({'success': True})
+
+
+class NotificationLifecycleAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk, action):
+        company, err_resp = _resolve_authorized_company(request)
+        if err_resp:
+            return err_resp
+        notification = Notification.objects.filter(pk=pk, user=request.user, company=company).first()
+        if not notification:
+            return Response({'error': 'Notification not found'}, status=status.HTTP_404_NOT_FOUND)
+        now = timezone.now()
+        if action == 'resolve':
+            return Response(
+                {'error': 'Resolution is managed by the source system after the underlying issue is fixed.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        elif action == 'dismiss':
+            notification.dismissed_at = now
+            notification.save(update_fields=['dismissed_at'])
+        else:
+            return Response({'error': 'Unsupported lifecycle action'}, status=status.HTTP_400_BAD_REQUEST)
         return Response({'success': True})
 
 

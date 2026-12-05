@@ -1,7 +1,6 @@
 from django.urls import path
 from .views import (
     ProtocolSyncAPIView,
-    ProtocolHandshakeAPIView,
     ProtocolCommitmentAPIView,
     ProtocolDeviceRegistrationAPIView,
     ProtocolDeviceRotationAPIView,
@@ -9,6 +8,7 @@ from .views import (
     ProtocolPendingMappingsAPIView,
     ProtocolMappingApprovalAPIView
 )
+from .handshake_api import ProtocolHandshakeAPIView
 
 urlpatterns = [
     path('sync/', ProtocolSyncAPIView.as_view(), name='protocol_sync'),

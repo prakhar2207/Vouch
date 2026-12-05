@@ -10,6 +10,7 @@ class PushSubscription(models.Model):
     endpoint = models.URLField(max_length=500)
     p256dh = models.CharField(max_length=100)
     auth = models.CharField(max_length=100)
+    is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -17,15 +18,50 @@ class PushSubscription(models.Model):
 
 
 class Notification(models.Model):
+    SEVERITY_CHOICES = (("info", "Info"), ("success", "Success"), ("warning", "Warning"), ("critical", "Critical"))
+    DELIVERY_CHOICES = (("pending", "Pending"), ("sent", "Sent"), ("retry_pending", "Retry pending"), ("failed", "Failed"), ("skipped", "Skipped"))
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
+    company = models.ForeignKey(Company, null=True, blank=True, on_delete=models.SET_NULL, related_name='notifications')
+    event_type = models.CharField(max_length=80, default="GENERAL", db_index=True)
+    event_key = models.CharField(max_length=255, blank=True, default="")
+    severity = models.CharField(max_length=10, choices=SEVERITY_CHOICES, default="info", db_index=True)
+    category = models.CharField(max_length=80, default="general", db_index=True)
+    related_object_type = models.CharField(max_length=80, blank=True, default="")
+    related_object_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    metadata = models.JSONField(default=dict, blank=True)
     title = models.CharField(max_length=200)
     message = models.TextField()
     link = models.CharField(max_length=500, blank=True, null=True)
     is_read = models.BooleanField(default=False)
+    read_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    dismissed_at = models.DateTimeField(null=True, blank=True)
+    push_status = models.CharField(max_length=20, choices=DELIVERY_CHOICES, default="pending", db_index=True)
+    push_attempts = models.PositiveSmallIntegerField(default=0)
+    next_push_attempt_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    push_error = models.CharField(max_length=500, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     
     class Meta:
         ordering = ['-created_at']
+        constraints = [models.UniqueConstraint(fields=["user", "company", "event_key"], condition=~models.Q(event_key=""), name="uniq_notification_user_company_event")]
+        indexes = [models.Index(fields=["user", "company", "is_read", "created_at"]), models.Index(fields=["push_status", "next_push_attempt_at"])]
+
+
+class NotificationPushDelivery(models.Model):
+    STATUS_CHOICES = (("pending", "Pending"), ("sending", "Sending"), ("sent", "Sent"), ("retry_pending", "Retry pending"), ("failed", "Failed"), ("expired", "Expired"))
+    notification = models.ForeignKey(Notification, on_delete=models.CASCADE, related_name="push_deliveries")
+    subscription = models.ForeignKey(PushSubscription, on_delete=models.CASCADE, related_name="deliveries")
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending", db_index=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    last_error = models.CharField(max_length=500, blank=True, default="")
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["notification", "subscription"], name="uniq_notification_push_subscription")]
+        indexes = [models.Index(fields=["status", "next_attempt_at"])]
 
 
 class EmailDeliveryLog(models.Model):

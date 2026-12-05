@@ -5,6 +5,7 @@ import { Bell, CheckCircle2, AlertCircle } from "lucide-react";
 import api from "@/utils/api";
 import { isAuthenticated } from "@/utils/auth";
 import { useToast } from "@/context/ToastContext";
+import { useCompany } from "@/context/CompanyContext";
 
 const urlBase64ToUint8Array = (base64String: string) => {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -19,12 +20,15 @@ const urlBase64ToUint8Array = (base64String: string) => {
 
 export function NotificationBell() {
   const { toast } = useToast();
+  const { companyId } = useCompany();
   const [notifications, setNotifications] = useState<any[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("default");
   const [pushPromptDismissed, setPushPromptDismissed] = useState(false);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
   const initialLoad = useRef(true);
   const seenIds = useRef<Set<number>>(new Set());
   const ref = useRef<HTMLDivElement>(null);
@@ -32,13 +36,19 @@ export function NotificationBell() {
   const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || "";
 
   useEffect(() => {
+    setNotifications([]);
+    setUnreadCount(0);
+    setPage(1);
+    setHasMore(false);
+    initialLoad.current = true;
+    seenIds.current.clear();
     fetchNotifications();
     checkPushSubscription();
     
     // Refresh notifications every minute
     const interval = setInterval(fetchNotifications, 60000);
     return () => clearInterval(interval);
-  }, []);
+  }, [companyId]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -50,20 +60,24 @@ export function NotificationBell() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = async (requestedPage = 1, append = false) => {
     try {
       if (!isAuthenticated()) return;
-      const res = await api.get(`/api/v1/notifications/`);
-      const received = Array.isArray(res.data) ? res.data : [];
-      if (!initialLoad.current) {
+      const res = await api.get(`/api/v1/notifications/?page=${requestedPage}&page_size=30`);
+      const received = Array.isArray(res.data) ? res.data : Array.isArray(res.data?.results) ? res.data.results : [];
+      if (!initialLoad.current && !append) {
         received.filter((n: any) => !seenIds.current.has(n.id) && !n.is_read).forEach((n: any) => {
           toast.info(n.title || "New notification", n.message || "Open the notification centre to review it.");
         });
       }
       received.forEach((n: any) => seenIds.current.add(n.id));
       initialLoad.current = false;
-      setNotifications(received);
-      setUnreadCount(received.filter((n: any) => !n.is_read).length);
+      setNotifications((previous) => append
+        ? [...previous, ...received.filter((n: any) => !previous.some((existing: any) => existing.id === n.id))]
+        : received);
+      setPage(requestedPage);
+      setHasMore(requestedPage * (res.data?.page_size || 30) < (res.data?.count || received.length));
+      setUnreadCount(Number.isFinite(res.data?.unread_count) ? res.data.unread_count : received.filter((n: any) => !n.is_read).length);
     } catch (e) {
       console.error(e);
     }
@@ -210,7 +224,7 @@ export function NotificationBell() {
               </div>
             ) : (
               <div className="divide-y divide-border/60">
-                {notifications.map((n) => (
+        {notifications.map((n) => (
                   <div
                     key={n.id}
                     onClick={() => {
@@ -222,9 +236,14 @@ export function NotificationBell() {
                     }`}
                   >
                     <div className="flex justify-between items-start mb-1">
-                      <h4 className={`text-xs ${!n.is_read ? "font-bold text-foreground" : "font-medium text-foreground/80"}`}>
-                        {n.title}
-                      </h4>
+                      <div className="min-w-0">
+                        <span className={`mr-1.5 inline-flex rounded px-1 py-0.5 text-[9px] uppercase ${n.severity === "critical" ? "bg-rose-500/15 text-rose-500" : n.severity === "warning" ? "bg-amber-500/15 text-amber-500" : "bg-muted text-muted-foreground"}`}>
+                          {n.severity || "info"}
+                        </span>
+                        <h4 className={`inline text-xs ${!n.is_read ? "font-bold text-foreground" : "font-medium text-foreground/80"}`}>
+                          {n.title}
+                        </h4>
+                      </div>
                       <span className="text-[10px] text-muted-foreground whitespace-nowrap ml-2">
                         {new Date(n.created_at).toLocaleDateString()}
                       </span>
@@ -232,9 +251,19 @@ export function NotificationBell() {
                     <p className={`text-xs ${!n.is_read ? "text-foreground/90" : "text-muted-foreground"}`}>
                       {n.message}
                     </p>
+                    <div className="mt-1 flex gap-2 text-[10px] text-muted-foreground">
+                      <span>{n.category || "general"}</span>
+                      {n.resolved_at && <span>Resolved</span>}
+                      {n.push_status === "failed" && <span>Push unavailable</span>}
+                    </div>
                   </div>
                 ))}
               </div>
+            )}
+            {hasMore && (
+              <button onClick={() => fetchNotifications(page + 1, true)} className="w-full py-3 text-xs text-primary hover:bg-muted/40">
+                Load older notifications
+              </button>
             )}
           </div>
         </div>

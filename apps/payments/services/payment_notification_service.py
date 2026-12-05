@@ -2,7 +2,8 @@
 import logging
 from django.utils import timezone
 from apps.companies.models import UserCompany
-from apps.notifications.models import Notification, PushSubscription, TransactionalOutboxEvent
+from apps.notifications.models import Notification, TransactionalOutboxEvent
+from apps.notifications.services import NotificationService
 from apps.accounts.models import User
 from apps.payments.models import PaymentRequest
 
@@ -54,12 +55,13 @@ class PaymentNotificationService:
         # Target initiating user or company admin
         payer_user = cls._resolve_company_user(payer_company, payment_request.created_by)
         if payer_user:
-            Notification.objects.create(
-                user=payer_user,
-                title=payer_title,
-                message=payer_msg,
-                link=payer_link
+            NotificationService.send_notification(
+                user=payer_user, company=payer_company, event_type="PAYMENT_OUTFLOW_CONFIRMED",
+                event_key=f"payment:{payment_request.pk}:outflow-confirmed:{payer_company.pk}",
+                title=payer_title, message=payer_msg, link=payer_link, severity="success", category="payment",
+                related_object_type="PaymentRequest", related_object_id=payment_request.pk,
             )
+            Notification.objects.filter(user=payer_user, company=payer_company, event_type="PAYMENT_FAILED", related_object_id=str(payment_request.pk), resolved_at__isnull=True).update(resolved_at=timezone.now())
 
         # Register Payer Transactional Outbox Event
         payer_outbox_key = f"slp_{payment_request.srilekh_pay_id}_payer_{payer_company.id}"
@@ -93,11 +95,11 @@ class PaymentNotificationService:
 
             recip_user = cls._resolve_company_user(recipient_company)
             if recip_user:
-                Notification.objects.create(
-                    user=recip_user,
-                    title=recip_title,
-                    message=recip_msg,
-                    link=recip_link
+                NotificationService.send_notification(
+                    user=recip_user, company=recipient_company, event_type="PAYMENT_INFLOW_CONFIRMED",
+                    event_key=f"payment:{payment_request.pk}:inflow-confirmed:{recipient_company.pk}",
+                    title=recip_title, message=recip_msg, link=recip_link, severity="success", category="payment",
+                    related_object_type="PaymentRequest", related_object_id=payment_request.pk,
                 )
 
             recip_outbox_key = f"slp_{payment_request.srilekh_pay_id}_recipient_{recipient_company.id}"
@@ -132,9 +134,9 @@ class PaymentNotificationService:
 
         user = cls._resolve_company_user(payment_request.company, payment_request.created_by)
         if user:
-            Notification.objects.create(
-                user=user,
-                title=title,
-                message=msg,
-                link=link
+            NotificationService.send_notification(
+                user=user, company=payment_request.company, event_type="PAYMENT_FAILED",
+                event_key=f"payment:{payment_request.pk}:failed:{payment_request.company_id}",
+                title=title, message=msg, link=link, severity="warning", category="payment",
+                related_object_type="PaymentRequest", related_object_id=payment_request.pk,
             )
