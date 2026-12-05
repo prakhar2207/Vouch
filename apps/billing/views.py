@@ -289,10 +289,12 @@ class RazorpayWebhookAPIView(APIView):
             )
 
         try:
+            header_event_id = request.headers.get('X-Razorpay-Event-Id', '').strip()
             result = SubscriptionService.process_webhook_event(
                 event_payload=payload,
                 signature=signature,
-                raw_body=raw_body
+                raw_body=raw_body,
+                header_event_id=header_event_id,
             )
             return Response(result, status=status.HTTP_200_OK)
         except ValidationError as e:

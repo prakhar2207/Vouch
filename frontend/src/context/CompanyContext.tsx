@@ -4,6 +4,13 @@ import api from "@/utils/api";
 import { isAuthenticated } from "@/utils/auth";
 import { offlineDb, safePurgeTenantData } from "@/lib/db/offlineDb";
 
+export interface CompanySettings {
+  enable_barcode_scanning?: boolean;
+  enable_ledger_mapping?: boolean;
+  enable_manual_invoice_number?: boolean;
+  [key: string]: unknown;
+}
+
 export interface Company {
   id: string;
   name: string;
@@ -16,8 +23,10 @@ export interface Company {
   city?: string;
   pincode?: string;
   state?: string;
+  upi_id?: string;
+  settings?: CompanySettings;
   is_active?: boolean;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 interface CompanyContextType {
@@ -42,34 +51,38 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
 
   // Safe client-side rehydration preventing React #418 SSR mismatch
   useEffect(() => {
-    try {
-      const cached = localStorage.getItem(CACHED_COMPANIES_KEY);
-      if (cached) {
-        const list: Company[] = JSON.parse(cached);
-        if (Array.isArray(list) && list.length > 0) {
-          setAvailableCompanies(list);
-          const savedId = localStorage.getItem(STORAGE_KEY);
-          const found = list.find((c) => c.id === savedId) || list[0] || null;
+    const hydrateTimer = setTimeout(() => {
+      try {
+        const cached = localStorage.getItem(CACHED_COMPANIES_KEY);
+        if (cached) {
+          const list: Company[] = JSON.parse(cached);
+          if (Array.isArray(list) && list.length > 0) {
+            setAvailableCompanies(list);
+            const savedId = localStorage.getItem(STORAGE_KEY);
+            const found = list.find((c) => c.id === savedId) || list[0] || null;
+            if (found) {
+              setActiveCompanyState(found);
+              setLoading(false);
+            }
+          }
+        }
+      } catch {}
+
+      // Fallback: load companies from IndexedDB
+      offlineDb.masters.get('all_companies').then((entry) => {
+        if (entry?.data && Array.isArray(entry.data) && entry.data.length > 0) {
+          const idbList = entry.data as Company[];
+          setAvailableCompanies((prev) => (prev.length > 0 ? prev : idbList));
+          const savedId = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+          const found = idbList.find((c) => c.id === savedId) || idbList[0];
           if (found) {
-            setActiveCompanyState(found);
+            setActiveCompanyState((prev) => prev || found);
             setLoading(false);
           }
         }
-      }
-    } catch {}
-
-    // Fallback: load companies from IndexedDB
-    offlineDb.masters.get('all_companies').then((entry) => {
-      if (entry?.data && Array.isArray(entry.data) && entry.data.length > 0) {
-        setAvailableCompanies((prev) => (prev.length > 0 ? prev : entry.data));
-        const savedId = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
-        const found = entry.data.find((c: any) => c.id === savedId) || entry.data[0];
-        if (found) {
-          setActiveCompanyState((prev) => prev || found);
-          setLoading(false);
-        }
-      }
-    }).catch(() => {});
+      }).catch(() => {});
+    }, 0);
+    return () => clearTimeout(hydrateTimer);
   }, []);
 
   const refreshCompanies = useCallback(async (): Promise<Company | null> => {
@@ -94,9 +107,10 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       try {
         const entry = await offlineDb.masters.get('all_companies');
         if (entry?.data && Array.isArray(entry.data) && entry.data.length > 0) {
-          setAvailableCompanies(entry.data);
+          const idbList = entry.data as Company[];
+          setAvailableCompanies(idbList);
           const savedId = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
-          const selected = entry.data.find((c: any) => c.id === savedId) || entry.data[0];
+          const selected = idbList.find((c) => c.id === savedId) || idbList[0];
           setActiveCompanyState(selected);
           setLoading(false);
           return selected;
@@ -173,9 +187,10 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       try {
         const entry = await offlineDb.masters.get('all_companies');
         if (entry?.data && Array.isArray(entry.data) && entry.data.length > 0) {
-          setAvailableCompanies(entry.data);
+          const idbList = entry.data as Company[];
+          setAvailableCompanies(idbList);
           const savedId = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
-          const selected = entry.data.find((c: any) => c.id === savedId) || entry.data[0];
+          const selected = idbList.find((c) => c.id === savedId) || idbList[0];
           setActiveCompanyState(selected);
           setLoading(false);
           return selected;
@@ -195,7 +210,9 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem("vouch_active_company_name", company.name || "");
       // Sync to Capacitor native Preferences if available
       try {
-        const cap = (window as any).Capacitor;
+        const cap = (window as unknown as {
+          Capacitor?: { Plugins?: { Preferences?: { set: (opts: { key: string; value: string }) => void } } };
+        }).Capacitor;
         if (cap?.Plugins?.Preferences) {
           cap.Plugins.Preferences.set({ key: 'vouch_active_company_id', value: company.id });
           cap.Plugins.Preferences.set({ key: 'vouch_active_company_name', value: company.name || '' });
@@ -234,7 +251,27 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
   }, [activeCompany, applyCompanyContext]);
 
   useEffect(() => {
-    refreshCompanies();
+    const initTimer = setTimeout(() => {
+      void refreshCompanies();
+    }, 0);
+    if (typeof window === "undefined") {
+      return () => clearTimeout(initTimer);
+    }
+    const handleSessionUpdated = () => {
+      void refreshCompanies();
+    };
+    const handleSessionCleared = () => {
+      setAvailableCompanies([]);
+      setActiveCompanyState(null);
+      setLoading(false);
+    };
+    window.addEventListener("vouch:auth-session-updated", handleSessionUpdated);
+    window.addEventListener("vouch:auth-session-cleared", handleSessionCleared);
+    return () => {
+      clearTimeout(initTimer);
+      window.removeEventListener("vouch:auth-session-updated", handleSessionUpdated);
+      window.removeEventListener("vouch:auth-session-cleared", handleSessionCleared);
+    };
   }, [refreshCompanies]);
 
   return (

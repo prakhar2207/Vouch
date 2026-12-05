@@ -112,9 +112,12 @@ class Subscription(models.Model):
 
     @property
     def is_currently_active(self) -> bool:
-        if self.status != 'active':
+        if self.status not in ('active', 'cancelled'):
             return False
-        return self.current_period_end >= timezone.now()
+        now = timezone.now()
+        if self.ended_at is not None and self.ended_at < now:
+            return False
+        return self.current_period_end >= now
 
 
 class PaymentTransaction(models.Model):
@@ -137,7 +140,7 @@ class PaymentTransaction(models.Model):
     subscription = models.ForeignKey(Subscription, on_delete=models.SET_NULL, null=True, blank=True, related_name='transactions')
 
     razorpay_order_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
-    razorpay_payment_id = models.CharField(max_length=100, blank=True, default="", unique=True, null=True, db_index=True)
+    razorpay_payment_id = models.CharField(max_length=100, blank=True, default=None, unique=True, null=True, db_index=True)
     razorpay_signature = models.CharField(max_length=255, blank=True, default="")
 
     amount_paise = models.BigIntegerField(help_text="Amount in paise")

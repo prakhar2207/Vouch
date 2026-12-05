@@ -49,15 +49,18 @@ class EntitlementService:
     def get_company_subscription(cls, company_id) -> Optional[Subscription]:
         """
         Retrieves the primary active subscription for the given company.
+        Cancelled subscriptions retain prepaid access until current_period_end unless ended_at has passed.
         """
         if not company_id:
             return None
         now = timezone.now()
-        # Look for active subscription where period end has not elapsed
+        from django.db.models import Q
         return Subscription.objects.filter(
             company_id=company_id,
-            status='active',
+            status__in=('active', 'cancelled'),
             current_period_end__gte=now
+        ).filter(
+            Q(ended_at__isnull=True) | Q(ended_at__gte=now)
         ).select_related('plan').first()
 
     @classmethod

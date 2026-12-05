@@ -637,3 +637,320 @@ class BillingAndSubscriptionTests(TestCase):
         self.assertEqual(new_count, 1)
         self.assertEqual(max_lim, 1000)
 
+    # ==========================================
+    # 10. Audit Regression & Security Integrity Suite
+    # ==========================================
+
+    def test_multiple_pending_orders_do_not_collide_on_null_payment_id(self):
+        """Regression (DEFECT-01): Creating multiple pending checkout orders must store NULL razorpay_payment_id cleanly."""
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            c1 = SubscriptionService.create_checkout_order(self.company, self.user, "starter")
+            c2 = SubscriptionService.create_checkout_order(self.company, self.user, "growth")
+            c3 = SubscriptionService.create_checkout_order(self.other_company, self.other_user, "pro_ai")
+
+        self.assertNotEqual(c1["order_id"], c2["order_id"])
+        self.assertEqual(PaymentTransaction.objects.filter(razorpay_payment_id__isnull=True).count(), 3)
+
+    def test_webhook_payment_captured_activates_subscription_and_invoice_when_callback_missed(self):
+        """Regression (DEFECT-02): If client disconnects before /verify/, payment.captured webhook activates subscription + GST invoice."""
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(self.company, self.user, "growth")
+
+        order_id = checkout["order_id"]
+        payment_id = f"pay_{uuid.uuid4().hex[:14]}"
+        event_body = {
+            "entity": "event",
+            "event": "payment.captured",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": payment_id,
+                        "order_id": order_id,
+                        "amount": 176882,
+                        "currency": "INR",
+                        "method": "upi",
+                        "status": "captured",
+                    }
+                }
+            }
+        }
+        raw_bytes = json.dumps(event_body).encode('utf-8')
+        sig = RazorpayService.compute_webhook_signature(raw_bytes)
+
+        unauthed = APIClient()
+        res = unauthed.post(
+            reverse('billing-razorpay-webhook'),
+            data=raw_bytes,
+            content_type='application/json',
+            HTTP_X_RAZORPAY_SIGNATURE=sig,
+            HTTP_X_RAZORPAY_EVENT_ID="evt_hdr_capture_001",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        txn = PaymentTransaction.objects.get(razorpay_order_id=order_id)
+        self.assertEqual(txn.status, "captured")
+        self.assertEqual(txn.payment_method, "upi")
+        self.assertIsNotNone(txn.subscription)
+        self.assertEqual(txn.subscription.plan_id, "growth")
+        self.assertEqual(txn.subscription.status, "active")
+        self.assertTrue(BillingInvoice.objects.filter(transaction=txn, company=self.company).exists())
+
+        entitlements = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertTrue(entitlements["has_active_subscription"])
+        self.assertEqual(entitlements["plan_id"], "growth")
+        self.assertTrue(entitlements["features"]["bi_sales_timeline"])
+
+    def test_webhook_uses_x_razorpay_event_id_header_for_idempotency(self):
+        """Regression (DEFECT-03): Live Razorpay v2 webhooks carry event ID in X-Razorpay-Event-Id header and deduplicate retries."""
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(self.company, self.user, "starter")
+
+        order_id = checkout["order_id"]
+        payment_id = f"pay_{uuid.uuid4().hex[:14]}"
+        raw_bytes = json.dumps({
+            "entity": "event",
+            "event": "payment.captured",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": payment_id,
+                        "order_id": order_id,
+                        "amount": 70682,
+                        "currency": "INR",
+                        "status": "captured",
+                    }
+                }
+            }
+        }).encode('utf-8')
+        sig = RazorpayService.compute_webhook_signature(raw_bytes)
+        unauthed = APIClient()
+
+        res1 = unauthed.post(
+            reverse('billing-razorpay-webhook'),
+            data=raw_bytes,
+            content_type='application/json',
+            HTTP_X_RAZORPAY_SIGNATURE=sig,
+            HTTP_X_RAZORPAY_EVENT_ID="evt_live_hdr_999",
+        )
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+        self.assertEqual(res1.json()["status"], "success")
+
+        res2 = unauthed.post(
+            reverse('billing-razorpay-webhook'),
+            data=raw_bytes,
+            content_type='application/json',
+            HTTP_X_RAZORPAY_SIGNATURE=sig,
+            HTTP_X_RAZORPAY_EVENT_ID="evt_live_hdr_999",
+        )
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+        self.assertEqual(res2.json()["status"], "ignored")
+        self.assertEqual(res2.json()["reason"], "duplicate_event")
+        self.assertEqual(WebhookEvent.objects.filter(event_id="evt_live_hdr_999").count(), 1)
+        self.assertEqual(Subscription.objects.filter(company=self.company).count(), 1)
+
+    def test_webhook_delayed_payment_failed_does_not_overwrite_captured_payment(self):
+        """Regression (DEFECT-04): Delayed payment.failed event must not overwrite an already-captured transaction."""
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(self.company, self.user, "starter")
+        order_id = checkout["order_id"]
+        payment_id = f"pay_{uuid.uuid4().hex[:14]}"
+        sig = RazorpayService.compute_signature(order_id, payment_id)
+        SubscriptionService.verify_and_activate_checkout(self.company, self.user, order_id, payment_id, sig)
+
+        failed_bytes = json.dumps({
+            "entity": "event",
+            "event": "payment.failed",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": f"pay_{uuid.uuid4().hex[:14]}",
+                        "order_id": order_id,
+                        "error_description": "Delayed bank failure from earlier attempt",
+                    }
+                }
+            }
+        }).encode('utf-8')
+        wsig = RazorpayService.compute_webhook_signature(failed_bytes)
+        res = APIClient().post(
+            reverse('billing-razorpay-webhook'),
+            data=failed_bytes,
+            content_type='application/json',
+            HTTP_X_RAZORPAY_SIGNATURE=wsig,
+            HTTP_X_RAZORPAY_EVENT_ID="evt_delayed_fail_001",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        txn = PaymentTransaction.objects.get(razorpay_order_id=order_id)
+        self.assertEqual(txn.status, "captured")
+        self.assertTrue(EntitlementService.get_company_entitlements(self.company.id)["has_active_subscription"])
+
+    def test_webhook_payment_captured_rejects_amount_and_currency_mismatch(self):
+        """Webhook with tampered amount or currency must reject and never activate subscription."""
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(self.company, self.user, "enterprise")
+        order_id = checkout["order_id"]
+
+        bad_bytes = json.dumps({
+            "entity": "event",
+            "event": "payment.captured",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": f"pay_{uuid.uuid4().hex[:14]}",
+                        "order_id": order_id,
+                        "amount": 100,  # tampered 1 rupee instead of 471882 paise
+                        "currency": "INR",
+                    }
+                }
+            }
+        }).encode('utf-8')
+        wsig = RazorpayService.compute_webhook_signature(bad_bytes)
+        res = APIClient().post(
+            reverse('billing-razorpay-webhook'),
+            data=bad_bytes,
+            content_type='application/json',
+            HTTP_X_RAZORPAY_SIGNATURE=wsig,
+            HTTP_X_RAZORPAY_EVENT_ID="evt_bad_amt_001",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Subscription.objects.filter(company=self.company).exists())
+
+    def test_cancelled_subscription_retains_entitlements_until_period_end(self):
+        """Regression (DEFECT-05): Cancelled prepaid subscription keeps entitlements active until current_period_end."""
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(self.company, self.user, "growth")
+        order_id = checkout["order_id"]
+        payment_id = f"pay_{uuid.uuid4().hex[:14]}"
+        sig = RazorpayService.compute_signature(order_id, payment_id)
+        SubscriptionService.verify_and_activate_checkout(self.company, self.user, order_id, payment_id, sig)
+
+        res = self.client.post(
+            reverse('billing-subscription-cancel'),
+            {"company_id": str(self.company.id), "reason": "Switching next year"},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        ent = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertTrue(ent["has_active_subscription"])
+        self.assertEqual(ent["plan_id"], "growth")
+        self.assertTrue(ent["features"]["bi_sales_timeline"])
+
+    def test_replay_captured_order_with_tampered_payment_id_or_signature_rejected(self):
+        """Regression (DEFECT-06): Replaying captured order with forged signature or mismatched payment ID returns 400."""
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(self.company, self.user, "starter")
+        order_id = checkout["order_id"]
+        payment_id = f"pay_{uuid.uuid4().hex[:14]}"
+        sig = RazorpayService.compute_signature(order_id, payment_id)
+        SubscriptionService.verify_and_activate_checkout(self.company, self.user, order_id, payment_id, sig)
+
+        # 1. Tampered signature on captured order
+        res_bad_sig = self.client.post(reverse('billing-checkout-verify'), {
+            "company_id": str(self.company.id),
+            "razorpay_order_id": order_id,
+            "razorpay_payment_id": payment_id,
+            "razorpay_signature": "forged_signature",
+        }, format='json')
+        self.assertEqual(res_bad_sig.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 2. Mismatched payment ID even with matching signature under that mismatched ID
+        other_pid = f"pay_{uuid.uuid4().hex[:14]}"
+        other_sig = RazorpayService.compute_signature(order_id, other_pid)
+        res_mismatch = self.client.post(reverse('billing-checkout-verify'), {
+            "company_id": str(self.company.id),
+            "razorpay_order_id": order_id,
+            "razorpay_payment_id": other_pid,
+            "razorpay_signature": other_sig,
+        }, format='json')
+        self.assertEqual(res_mismatch.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Original captured status must remain intact
+        self.assertEqual(PaymentTransaction.objects.get(razorpay_order_id=order_id).status, "captured")
+
+    def test_cross_tenant_verification_and_non_owner_role_blocked(self):
+        """Employee/Viewer cannot create checkout or cancel subscription; Competitor cannot verify another company's order."""
+        emp = User.objects.create_user(email="emp@teststore.in", password="Password123!", role="EMPLOYEE", email_verified=True)
+        UserCompany.objects.create(user=emp, company=self.company, role="EMPLOYEE")
+        emp_client = APIClient()
+        emp_client.force_authenticate(user=emp)
+
+        r_create = emp_client.post(reverse('billing-checkout-create-order'), {"plan_id": "starter", "company_id": str(self.company.id)}, format='json')
+        self.assertEqual(r_create.status_code, status.HTTP_403_FORBIDDEN)
+
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(self.company, self.user, "starter")
+        order_id = checkout["order_id"]
+        pid = f"pay_{uuid.uuid4().hex[:14]}"
+        sig = RazorpayService.compute_signature(order_id, pid)
+
+        # Other company owner attempts to claim self.company's paid order
+        other_client = APIClient()
+        other_client.force_authenticate(user=self.other_user)
+        r_cross = other_client.post(reverse('billing-checkout-verify'), {
+            "company_id": str(self.other_company.id),
+            "razorpay_order_id": order_id,
+            "razorpay_payment_id": pid,
+            "razorpay_signature": sig,
+        }, format='json')
+        self.assertEqual(r_cross.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Subscription.objects.filter(company=self.other_company).exists())
+
+    def test_upgrade_supersedes_previous_active_subscription_and_preserves_invoices(self):
+        """Upgrading supersedes previous active subscription (no duplicate active rows) and checks intra/inter-state GST + PDF."""
+        # Company 1 (UP '09' -> CGST 9% + SGST 9%) buys Starter then upgrades to Pro AI
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            c1 = SubscriptionService.create_checkout_order(self.company, self.user, "starter")
+            p1 = f"pay_{uuid.uuid4().hex[:14]}"
+            r1 = SubscriptionService.verify_and_activate_checkout(self.company, self.user, c1["order_id"], p1, RazorpayService.compute_signature(c1["order_id"], p1))
+
+            c2 = SubscriptionService.create_checkout_order(self.company, self.user, "pro_ai")
+            p2 = f"pay_{uuid.uuid4().hex[:14]}"
+            r2 = SubscriptionService.verify_and_activate_checkout(self.company, self.user, c2["order_id"], p2, RazorpayService.compute_signature(c2["order_id"], p2))
+
+        self.assertEqual(Subscription.objects.filter(company=self.company, status="active").count(), 1)
+        self.assertEqual(Subscription.objects.get(company=self.company, status="active").plan_id, "pro_ai")
+        self.assertEqual(Subscription.objects.filter(company=self.company, status="completed").count(), 1)
+
+        inv1 = BillingInvoice.objects.get(invoice_number=r1["invoice_number"])
+        self.assertEqual(inv1.cgst_amount_paise, 5391)
+        self.assertEqual(inv1.sgst_amount_paise, 5391)
+        self.assertEqual(inv1.igst_amount_paise, 0)
+
+        # Download invoice PDF over API
+        dl_res = self.client.get(reverse('billing-invoice-download', kwargs={"invoice_id": str(inv1.id)}) + f"?company_id={self.company.id}")
+        self.assertEqual(dl_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(dl_res["Content-Type"], "application/pdf")
+        pdf_bytes = b"".join(dl_res.streaming_content) if getattr(dl_res, 'streaming', False) else dl_res.content
+        if hasattr(dl_res, 'close'):
+            dl_res.close()
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+
+        # Company 2 (MH '27' -> IGST 18%) buys Starter
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            c3 = SubscriptionService.create_checkout_order(self.other_company, self.other_user, "starter")
+        p3 = f"pay_{uuid.uuid4().hex[:14]}"
+        r3 = SubscriptionService.verify_and_activate_checkout(self.other_company, self.other_user, c3["order_id"], p3, RazorpayService.compute_signature(c3["order_id"], p3))
+        inv3 = BillingInvoice.objects.get(invoice_number=r3["invoice_number"])
+        self.assertEqual(inv3.cgst_amount_paise, 0)
+        self.assertEqual(inv3.sgst_amount_paise, 0)
+        self.assertEqual(inv3.igst_amount_paise, 10782)
+
+        # Refund webhook marks captured transaction refunded
+        refund_bytes = json.dumps({
+            "entity": "event",
+            "event": "refund.processed",
+            "payload": {"refund": {"entity": {"id": f"rfnd_{uuid.uuid4().hex[:12]}", "payment_id": p3}}}
+        }).encode('utf-8')
+        wsig = RazorpayService.compute_webhook_signature(refund_bytes)
+        wres = APIClient().post(
+            reverse('billing-razorpay-webhook'),
+            data=refund_bytes,
+            content_type='application/json',
+            HTTP_X_RAZORPAY_SIGNATURE=wsig,
+            HTTP_X_RAZORPAY_EVENT_ID="evt_refund_001",
+        )
+        self.assertEqual(wres.status_code, status.HTTP_200_OK)
+        self.assertEqual(PaymentTransaction.objects.get(razorpay_payment_id=p3).status, "refunded")
+
+

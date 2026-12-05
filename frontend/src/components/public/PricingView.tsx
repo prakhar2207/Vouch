@@ -208,7 +208,7 @@ const STATIC_FALLBACK_PLANS: Plan[] = [
 
 export function PricingView({ embeddedInPricingPage = false }: { embeddedInPricingPage?: boolean }) {
   const router = useRouter();
-  const { activeCompany, availableCompanies } = useCompany();
+  const { activeCompany, availableCompanies, refreshCompanies } = useCompany();
   const [plans, setPlans] = useState<Plan[]>(STATIC_FALLBACK_PLANS);
   const [processingPlanId, setProcessingPlanId] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
@@ -216,12 +216,26 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
   const [currentSubPlanId, setCurrentSubPlanId] = useState<string | null>(null);
 
   const isAuthed = useSyncExternalStore(
-    () => () => {},
+    (onStoreChange) => {
+      if (typeof window === "undefined") return () => {};
+      window.addEventListener("vouch:auth-session-updated", onStoreChange);
+      window.addEventListener("vouch:auth-session-cleared", onStoreChange);
+      return () => {
+        window.removeEventListener("vouch:auth-session-updated", onStoreChange);
+        window.removeEventListener("vouch:auth-session-cleared", onStoreChange);
+      };
+    },
     () => isAuthenticated(),
     () => false
   );
 
   const targetCompany = activeCompany || availableCompanies[0] || null;
+
+  useEffect(() => {
+    if (isAuthed && !targetCompany) {
+      void refreshCompanies();
+    }
+  }, [isAuthed, targetCompany, refreshCompanies]);
 
   useEffect(() => {
     let active = true;

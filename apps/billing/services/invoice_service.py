@@ -59,9 +59,13 @@ class InvoiceService:
         subscription_obj: Optional[Subscription] = None
     ) -> BillingInvoice:
         """
-        Creates a BillingInvoice record and generates its PDF.
+        Creates a BillingInvoice record and generates its PDF idempotently.
         """
         with transaction.atomic():
+            existing_invoice = BillingInvoice.objects.filter(transaction=transaction_obj).first()
+            if existing_invoice:
+                return existing_invoice
+
             company = transaction_obj.company
             user = transaction_obj.user
             sub = subscription_obj or transaction_obj.subscription

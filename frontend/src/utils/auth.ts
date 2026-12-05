@@ -361,6 +361,12 @@ export const setAuthenticatedSession = (params: {
     refreshExpiresAt: params.refreshExpiresAt || now + 7 * 24 * 60 * 60 * 1000,
     updatedAt: now,
   });
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent('vouch:auth-session-updated'));
+    } catch {}
+  }
 };
 
 export const setTokens = (access: string, refresh?: string) => {
@@ -432,6 +438,11 @@ export const removeTokens = (options?: {
 
   if (options?.broadcastReason) {
     broadcastAuthLogout(options.broadcastReason);
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent('vouch:auth-session-cleared'));
+    } catch {}
   }
 };
 
