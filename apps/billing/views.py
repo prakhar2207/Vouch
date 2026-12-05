@@ -15,17 +15,25 @@ from apps.accounts.permissions import get_authorized_company, user_has_company_r
 from apps.billing.models import (
     SubscriptionPlan,
     Subscription,
+    SubscriptionPeriod,
+    PlanChangeHistory,
     PaymentTransaction,
     BillingInvoice,
 )
 from apps.billing.serializers import (
     SubscriptionPlanSerializer,
     SubscriptionSerializer,
+    SubscriptionPeriodSerializer,
+    PlanChangeHistorySerializer,
     PaymentTransactionSerializer,
     BillingInvoiceSerializer,
     CheckoutOrderRequestSerializer,
     CheckoutVerifyRequestSerializer,
     CancelSubscriptionRequestSerializer,
+    SubscriptionCreateRequestSerializer,
+    SubscriptionVerifyRequestSerializer,
+    ChangePlanRequestSerializer,
+    CompanyActionRequestSerializer,
 )
 from apps.billing.services.entitlement_service import EntitlementService
 from apps.billing.services.subscription_service import SubscriptionService
@@ -42,8 +50,8 @@ class SubscriptionPlanListView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        # Auto-sync plans if not yet populated
-        if not SubscriptionPlan.objects.exists():
+        # Ensure full approved plan catalog (annual + monthly + quarterly) is synced
+        if SubscriptionPlan.objects.count() < 12:
             EntitlementService.sync_default_plans()
 
         plans = SubscriptionPlan.objects.filter(is_active=True).order_by('tier_order')
@@ -83,6 +91,17 @@ class CompanySubscriptionView(APIView):
         company = get_authorized_company(request)
         entitlements = EntitlementService.get_company_entitlements(company.id)
         sub = EntitlementService.get_company_subscription(company.id)
+        latest_sub = EntitlementService.get_latest_company_subscription(company.id)
+
+        target_sub = sub or latest_sub
+        periods = (
+            SubscriptionPeriod.objects.filter(subscription=target_sub).select_related('plan', 'invoice').order_by('-cycle_number')[:24]
+            if target_sub else []
+        )
+        plan_changes = (
+            PlanChangeHistory.objects.filter(subscription=target_sub).select_related('from_plan', 'to_plan').order_by('-created_at')[:10]
+            if target_sub else []
+        )
 
         # Also provide current daily usage counts
         fast_usage = EntitlementService.get_daily_usage(company.id, "ocr_fast_scans")
@@ -93,6 +112,9 @@ class CompanySubscriptionView(APIView):
             "company_id": str(company.id),
             "company_name": company.name,
             "subscription": SubscriptionSerializer(sub).data if sub else None,
+            "latest_subscription": SubscriptionSerializer(latest_sub).data if latest_sub else None,
+            "periods": SubscriptionPeriodSerializer(periods, many=True).data,
+            "plan_changes": PlanChangeHistorySerializer(plan_changes, many=True).data,
             "entitlements": entitlements,
             "daily_usage": {
                 "ocr_fast_scans": fast_usage,
@@ -251,13 +273,180 @@ class CancelSubscriptionAPIView(APIView):
             raise PermissionDenied("Only company Owners or Admins can cancel subscriptions.")
 
         reason = serializer.validated_data.get('reason', '')
-        result = SubscriptionService.cancel_subscription(
-            company=company,
-            user=request.user,
-            reason=reason
-        )
+        cancel_at_cycle_end = serializer.validated_data.get('cancel_at_cycle_end', True)
+        try:
+            result = SubscriptionService.cancel_subscription(
+                company=company,
+                user=request.user,
+                reason=reason,
+                cancel_at_cycle_end=cancel_at_cycle_end,
+            )
+        except RazorpayAuthError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_401_UNAUTHORIZED)
+        except RazorpayAPIError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         return Response(result, status=status.HTTP_200_OK)
+
+
+class SubscriptionCreateAPIView(APIView):
+    """
+    Authenticated API: Creates a real Razorpay Subscription via POST /v1/subscriptions.
+    Restricted to company Owner or Admin.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = SubscriptionCreateRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        company_id = serializer.validated_data.get('company_id')
+        company = get_authorized_company(request, company_id=company_id)
+        if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
+            raise PermissionDenied("Only company Owners or Admins can purchase subscriptions.")
+
+        try:
+            checkout_data = SubscriptionService.create_subscription_checkout(
+                company=company,
+                user=request.user,
+                plan_id=serializer.validated_data['plan_id'],
+                quantity=serializer.validated_data.get('quantity', 1),
+                start_at=serializer.validated_data.get('start_at'),
+                offer_id=serializer.validated_data.get('offer_id') or None,
+            )
+        except RazorpayAuthError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_401_UNAUTHORIZED)
+        except RazorpayAPIError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        return Response({
+            "success": True,
+            "subscription_id": checkout_data["subscription_id"],
+            "local_subscription_id": checkout_data["local_subscription_id"],
+            "amount": checkout_data["amount"],
+            "currency": checkout_data["currency"],
+            "key_id": checkout_data["key_id"],
+            "checkout": checkout_data,
+        }, status=status.HTTP_201_CREATED)
+
+
+class SubscriptionVerifyAPIView(APIView):
+    """
+    Authenticated API: Verifies Razorpay Subscription Checkout callback signature and activates mandate/cycle.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = SubscriptionVerifyRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        company_id = serializer.validated_data.get('company_id')
+        company = get_authorized_company(request, company_id=company_id)
+        if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
+            raise PermissionDenied("Only company Owners or Admins can verify subscriptions.")
+
+        result = SubscriptionService.verify_subscription_checkout(
+            company=company,
+            user=request.user,
+            razorpay_subscription_id=serializer.validated_data['razorpay_subscription_id'],
+            razorpay_payment_id=serializer.validated_data['razorpay_payment_id'],
+            razorpay_signature=serializer.validated_data['razorpay_signature'],
+        )
+        return Response(result, status=status.HTTP_200_OK)
+
+
+class SubscriptionChangePlanAPIView(APIView):
+    """
+    Authenticated API: Upgrades, downgrades, or switches billing interval on an active recurring subscription.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = ChangePlanRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        company = get_authorized_company(request, company_id=serializer.validated_data.get('company_id'))
+        if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
+            raise PermissionDenied("Only company Owners or Admins can change subscription plans.")
+
+        try:
+            result = SubscriptionService.change_subscription_plan(
+                company=company,
+                user=request.user,
+                new_plan_id=serializer.validated_data['new_plan_id'],
+                schedule_mode=serializer.validated_data.get('schedule_mode', 'cycle_end'),
+                quantity=serializer.validated_data.get('quantity'),
+            )
+        except RazorpayAuthError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_401_UNAUTHORIZED)
+        except RazorpayAPIError as e:
+            return Response({"success": False, "error": str(e.detail)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        return Response(result, status=status.HTTP_200_OK)
+
+
+class SubscriptionCancelPendingChangeAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = CompanyActionRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        company = get_authorized_company(request, company_id=serializer.validated_data.get('company_id'))
+        if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
+            raise PermissionDenied("Only company Owners or Admins can manage subscription changes.")
+
+        result = SubscriptionService.cancel_pending_plan_change(company=company, user=request.user)
+        return Response(result, status=status.HTTP_200_OK)
+
+
+class SubscriptionPauseAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = CompanyActionRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        company = get_authorized_company(request, company_id=serializer.validated_data.get('company_id'))
+        if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
+            raise PermissionDenied("Only company Owners or Admins can pause subscriptions.")
+
+        result = SubscriptionService.pause_subscription(company=company, user=request.user)
+        return Response(result, status=status.HTTP_200_OK)
+
+
+class SubscriptionResumeAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = CompanyActionRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        company = get_authorized_company(request, company_id=serializer.validated_data.get('company_id'))
+        if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
+            raise PermissionDenied("Only company Owners or Admins can resume subscriptions.")
+
+        result = SubscriptionService.resume_subscription(company=company, user=request.user)
+        return Response(result, status=status.HTTP_200_OK)
+
+
+class SubscriptionReconcileAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = CompanyActionRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        company = get_authorized_company(request, company_id=serializer.validated_data.get('company_id'))
+        if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN']):
+            raise PermissionDenied("Only company Owners or Admins can reconcile subscriptions.")
+
+        sub = EntitlementService.get_latest_company_subscription(company.id)
+        if not sub or not sub.razorpay_subscription_id:
+            return Response({"success": True, "reconciled": False, "reason": "no_recurring_subscription"})
+
+        result = SubscriptionService.reconcile_subscription(sub)
+        return Response({"success": True, **result}, status=status.HTTP_200_OK)
 
 
 @method_decorator(csrf_exempt, name='dispatch')

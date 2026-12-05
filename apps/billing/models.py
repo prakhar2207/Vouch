@@ -13,16 +13,30 @@ class SubscriptionPlan(models.Model):
     All prices are stored as integer paise (1 INR = 100 paise).
     """
     INTERVAL_CHOICES = (
-        ('annual', 'Annual'),
         ('monthly', 'Monthly'),
+        ('quarterly', 'Quarterly'),
+        ('half_yearly', 'Half-Yearly'),
+        ('annual', 'Annual'),
     )
 
-    id = models.CharField(max_length=50, primary_key=True, help_text="Plan code, e.g. starter, growth, pro_ai, enterprise")
+    RAZORPAY_PERIOD_CHOICES = (
+        ('daily', 'Daily'),
+        ('weekly', 'Weekly'),
+        ('monthly', 'Monthly'),
+        ('yearly', 'Yearly'),
+    )
+
+    id = models.CharField(max_length=50, primary_key=True, help_text="Plan code, e.g. starter, growth, pro_ai, enterprise, starter_monthly")
+    plan_code = models.CharField(max_length=50, blank=True, default="", db_index=True, help_text="Tier family code, e.g. starter, growth, pro_ai, enterprise")
     name = models.CharField(max_length=100)
     tagline = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
     target_persona = models.CharField(max_length=150, blank=True, default="")
     billing_interval = models.CharField(max_length=20, choices=INTERVAL_CHOICES, default='annual')
+    billing_period = models.CharField(max_length=20, choices=RAZORPAY_PERIOD_CHOICES, default='yearly')
+    billing_interval_count = models.PositiveIntegerField(default=1, help_text="Razorpay interval count (e.g. 3 with monthly = quarterly)")
+    default_total_count = models.PositiveIntegerField(default=10, help_text="Default Razorpay total billing cycles")
+    trial_days = models.PositiveIntegerField(default=0)
 
     base_amount_paise = models.BigIntegerField(help_text="Base price in paise excluding tax")
     tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('18.00'), help_text="GST percentage")
@@ -30,7 +44,9 @@ class SubscriptionPlan(models.Model):
     total_amount_paise = models.BigIntegerField(help_text="Final payable amount in paise including GST")
     currency = models.CharField(max_length=10, default='INR')
 
-    razorpay_plan_id = models.CharField(max_length=100, blank=True, default="")
+    razorpay_plan_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    razorpay_plan_environment = models.CharField(max_length=16, blank=True, default="")
+    razorpay_plan_synced_at = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True, db_index=True)
     tier_order = models.PositiveIntegerField(default=1)
 
@@ -75,9 +91,16 @@ class Subscription(models.Model):
         ('pending', 'Pending Renewal'),
         ('past_due', 'Past Due'),
         ('halted', 'Halted'),
+        ('paused', 'Paused'),
         ('cancelled', 'Cancelled'),
         ('completed', 'Completed'),
         ('expired', 'Expired'),
+    )
+
+    MODE_CHOICES = (
+        ('recurring', 'Razorpay Recurring Subscription'),
+        ('legacy_order', 'Legacy One-Time Order'),
+        ('manual_grant', 'Administrative Grant'),
     )
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -86,16 +109,44 @@ class Subscription(models.Model):
     plan = models.ForeignKey(SubscriptionPlan, on_delete=models.PROTECT, related_name='subscriptions')
 
     billing_interval = models.CharField(max_length=20, default='annual')
+    subscription_mode = models.CharField(max_length=20, choices=MODE_CHOICES, default='recurring')
     razorpay_subscription_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
     razorpay_plan_id = models.CharField(max_length=100, blank=True, default="")
+    gateway_status = models.CharField(max_length=30, blank=True, default="")
 
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='active', db_index=True)
+    total_count = models.PositiveIntegerField(default=1)
+    paid_count = models.PositiveIntegerField(default=0)
+    remaining_count = models.PositiveIntegerField(default=0)
+    quantity = models.PositiveIntegerField(default=1)
+
     current_period_start = models.DateTimeField(default=timezone.now)
     current_period_end = models.DateTimeField(db_index=True)
     next_billing_at = models.DateTimeField(null=True, blank=True)
+    start_at = models.DateTimeField(null=True, blank=True)
+    charge_at = models.DateTimeField(null=True, blank=True)
+    expire_by = models.DateTimeField(null=True, blank=True)
+    trial_end_at = models.DateTimeField(null=True, blank=True)
+    grace_until = models.DateTimeField(null=True, blank=True)
 
+    cancel_at_cycle_end = models.BooleanField(default=False)
     cancelled_at = models.DateTimeField(null=True, blank=True)
+    paused_at = models.DateTimeField(null=True, blank=True)
     ended_at = models.DateTimeField(null=True, blank=True)
+
+    payment_method_type = models.CharField(max_length=40, blank=True, default="")
+    mandate_status = models.CharField(max_length=30, blank=True, default="")
+    short_url = models.URLField(max_length=500, blank=True, default="")
+    pending_plan = models.ForeignKey(
+        SubscriptionPlan,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='pending_subscriptions',
+    )
+    pending_change_effective_at = models.DateTimeField(null=True, blank=True)
+    last_reconciled_at = models.DateTimeField(null=True, blank=True)
+    plan_snapshot = models.JSONField(default=dict, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -105,6 +156,7 @@ class Subscription(models.Model):
         ordering = ['-created_at']
         indexes = [
             models.Index(fields=['company', 'status']),
+            models.Index(fields=['razorpay_subscription_id']),
         ]
 
     def __str__(self):
@@ -112,12 +164,18 @@ class Subscription(models.Model):
 
     @property
     def is_currently_active(self) -> bool:
-        if self.status not in ('active', 'cancelled'):
-            return False
         now = timezone.now()
         if self.ended_at is not None and self.ended_at < now:
             return False
-        return self.current_period_end >= now
+        if self.status in ('active', 'cancelled'):
+            return self.current_period_end >= now
+        if self.status in ('pending', 'past_due'):
+            if self.grace_until is not None:
+                return self.grace_until >= now
+            return self.current_period_end >= now
+        if self.status == 'authenticated' and self.trial_end_at is not None:
+            return self.trial_end_at >= now
+        return False
 
 
 class PaymentTransaction(models.Model):
@@ -133,13 +191,24 @@ class PaymentTransaction(models.Model):
         ('refunded', 'Refunded'),
     )
 
+    TYPE_CHOICES = (
+        ('order', 'One-Time Order'),
+        ('subscription_auth', 'Subscription Authentication'),
+        ('recurring_charge', 'Recurring Subscription Charge'),
+        ('manual_recovery', 'Manual Invoice Recovery'),
+        ('refund', 'Refund'),
+    )
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     transaction_number = models.CharField(max_length=64, unique=True, db_index=True)
     company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='payment_transactions')
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='payment_transactions')
     subscription = models.ForeignKey(Subscription, on_delete=models.SET_NULL, null=True, blank=True, related_name='transactions')
 
+    transaction_type = models.CharField(max_length=30, choices=TYPE_CHOICES, default='order', db_index=True)
     razorpay_order_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    razorpay_subscription_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    razorpay_invoice_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
     razorpay_payment_id = models.CharField(max_length=100, blank=True, default=None, unique=True, null=True, db_index=True)
     razorpay_signature = models.CharField(max_length=255, blank=True, default="")
 
@@ -173,6 +242,9 @@ class BillingInvoice(models.Model):
     STATUS_CHOICES = (
         ('issued', 'Issued'),
         ('paid', 'Paid'),
+        ('past_due', 'Past Due'),
+        ('partially_refunded', 'Partially Refunded'),
+        ('refunded', 'Refunded'),
         ('void', 'Void'),
     )
 
@@ -182,6 +254,13 @@ class BillingInvoice(models.Model):
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='billing_invoices')
     subscription = models.ForeignKey(Subscription, on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices')
     transaction = models.OneToOneField(PaymentTransaction, on_delete=models.SET_NULL, null=True, blank=True, related_name='invoice')
+
+    razorpay_invoice_id = models.CharField(max_length=100, blank=True, default=None, null=True, unique=True, db_index=True)
+    razorpay_subscription_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    razorpay_payment_id = models.CharField(max_length=100, blank=True, default="")
+    cycle_number = models.PositiveIntegerField(null=True, blank=True)
+    refunded_amount_paise = models.BigIntegerField(default=0)
+    credit_note_number = models.CharField(max_length=64, blank=True, default="")
 
     customer_name = models.CharField(max_length=255)
     customer_email = models.EmailField()
@@ -237,6 +316,11 @@ class WebhookEvent(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     event_id = models.CharField(max_length=100, unique=True, db_index=True)
     event_type = models.CharField(max_length=100, db_index=True)
+    company = models.ForeignKey(Company, on_delete=models.SET_NULL, null=True, blank=True, related_name='billing_webhook_events')
+    subscription = models.ForeignKey(Subscription, on_delete=models.SET_NULL, null=True, blank=True, related_name='webhook_events')
+    razorpay_subscription_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    razorpay_payment_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    event_created_at = models.DateTimeField(null=True, blank=True)
     signature = models.CharField(max_length=255, blank=True, default="")
     signature_verified = models.BooleanField(default=False)
     payload = models.JSONField(default=dict)
@@ -273,3 +357,93 @@ class DailyUsageTracker(models.Model):
 
     def __str__(self):
         return f"{self.company.name} - {self.metric} on {self.date}: {self.count}"
+
+
+class SubscriptionPeriod(models.Model):
+    """
+    Represents a single billing cycle on a recurring subscription.
+    Prevents duplicate entitlement extensions or duplicate cycle invoices.
+    """
+    STATUS_CHOICES = (
+        ('upcoming', 'Upcoming'),
+        ('paid', 'Paid'),
+        ('pending', 'Pending'),
+        ('failed', 'Failed'),
+        ('cancelled', 'Cancelled'),
+        ('void', 'Void'),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    subscription = models.ForeignKey(Subscription, on_delete=models.CASCADE, related_name='periods')
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='subscription_periods')
+    plan = models.ForeignKey(SubscriptionPlan, on_delete=models.PROTECT, related_name='subscription_periods')
+    cycle_number = models.PositiveIntegerField(default=1)
+
+    period_start = models.DateTimeField()
+    period_end = models.DateTimeField()
+    amount_paise = models.BigIntegerField(default=0)
+    currency = models.CharField(max_length=10, default='INR')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='paid', db_index=True)
+
+    razorpay_invoice_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    razorpay_payment_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    transaction = models.ForeignKey(PaymentTransaction, on_delete=models.SET_NULL, null=True, blank=True, related_name='subscription_periods')
+    invoice = models.ForeignKey(BillingInvoice, on_delete=models.SET_NULL, null=True, blank=True, related_name='subscription_periods')
+    paid_at = models.DateTimeField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-cycle_number', '-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['subscription', 'cycle_number'],
+                name='unique_subscription_cycle_number',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.subscription_id} Cycle #{self.cycle_number} ({self.status})"
+
+
+class PlanChangeHistory(models.Model):
+    """
+    Audit history of subscription plan upgrades, downgrades, and interval changes.
+    """
+    CHANGE_TYPE_CHOICES = (
+        ('upgrade', 'Upgrade'),
+        ('downgrade', 'Downgrade'),
+        ('interval_change', 'Billing Frequency Change'),
+        ('quantity_change', 'Quantity Change'),
+    )
+    STATUS_CHOICES = (
+        ('pending', 'Pending Scheduled Change'),
+        ('applied', 'Applied'),
+        ('cancelled', 'Cancelled'),
+        ('rejected', 'Rejected'),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    subscription = models.ForeignKey(Subscription, on_delete=models.CASCADE, related_name='plan_changes')
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='plan_changes')
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='plan_changes')
+
+    from_plan = models.ForeignKey(SubscriptionPlan, on_delete=models.PROTECT, related_name='plan_changes_from')
+    to_plan = models.ForeignKey(SubscriptionPlan, on_delete=models.PROTECT, related_name='plan_changes_to')
+    change_type = models.CharField(max_length=24, choices=CHANGE_TYPE_CHOICES)
+    schedule_mode = models.CharField(max_length=20, default='cycle_end')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', db_index=True)
+
+    effective_at = models.DateTimeField(null=True, blank=True)
+    notes = models.TextField(blank=True, default="")
+    gateway_response = models.JSONField(default=dict, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.from_plan_id} -> {self.to_plan_id} ({self.status})"

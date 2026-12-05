@@ -37,6 +37,7 @@ function extractCheckoutErrorMessage(err: unknown, fallback: string): string {
 
 interface Plan {
   id: string;
+  plan_code?: string;
   name: string;
   tagline: string;
   description: string;
@@ -53,6 +54,13 @@ interface Plan {
     ocr_fast_daily: number;
     ocr_deep_daily: number;
   };
+}
+
+interface ActiveSubMeta {
+  planId: string;
+  mode: string;
+  status: string;
+  paymentMethod: string;
 }
 
 const STATIC_FALLBACK_PLANS: Plan[] = [
@@ -210,10 +218,12 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
   const router = useRouter();
   const { activeCompany, availableCompanies, refreshCompanies } = useCompany();
   const [plans, setPlans] = useState<Plan[]>(STATIC_FALLBACK_PLANS);
+  const [billingInterval, setBillingInterval] = useState<"annual" | "monthly" | "quarterly">("annual");
   const [processingPlanId, setProcessingPlanId] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
   const [currentSubPlanId, setCurrentSubPlanId] = useState<string | null>(null);
+  const [activeSubMeta, setActiveSubMeta] = useState<ActiveSubMeta | null>(null);
 
   const isAuthed = useSyncExternalStore(
     (onStoreChange) => {
@@ -254,12 +264,23 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
           const subRes = await api.get(`/api/v1/billing/subscription/?company_id=${targetCompany.id}`);
           if (!active) return;
           if (subRes.data?.subscription?.plan?.id && subRes.data?.subscription?.is_currently_active) {
-            setCurrentSubPlanId(subRes.data.subscription.plan.id);
+            const sub = subRes.data.subscription;
+            setCurrentSubPlanId(sub.plan.id);
+            setActiveSubMeta({
+              planId: sub.plan.id,
+              mode: sub.subscription_mode || "legacy_order",
+              status: sub.status,
+              paymentMethod: sub.payment_method_type || "",
+            });
           } else {
             setCurrentSubPlanId(null);
+            setActiveSubMeta(null);
           }
         } catch {
-          if (active) setCurrentSubPlanId(null);
+          if (active) {
+            setCurrentSubPlanId(null);
+            setActiveSubMeta(null);
+          }
         }
       }
     }
@@ -288,30 +309,52 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
     setProcessingPlanId(plan.id);
 
     try {
-      // 1. Create checkout order on backend
-      const orderRes = await api.post("/api/v1/billing/checkout/create-order/", {
+      // If company already has an active recurring Card/eMandate subscription, switch plan via Razorpay Update API
+      if (
+        activeSubMeta &&
+        activeSubMeta.mode === "recurring" &&
+        activeSubMeta.status === "active" &&
+        activeSubMeta.planId !== plan.id &&
+        !["upi", "upi_autopay"].includes((activeSubMeta.paymentMethod || "").toLowerCase())
+      ) {
+        const changeRes = await api.post("/api/v1/billing/subscriptions/change-plan/", {
+          company_id: targetCompany.id,
+          new_plan_id: plan.id,
+          schedule_mode: "cycle_end",
+        });
+        if (changeRes.data?.success) {
+          router.push("/settings/billing?plan_changed=true");
+          return;
+        }
+      }
+
+      // 1. Create real Razorpay Subscription on backend (POST /v1/subscriptions)
+      const subRes = await api.post("/api/v1/billing/subscriptions/create/", {
         plan_id: plan.id,
         company_id: targetCompany.id,
       });
 
-      const checkout = orderRes.data?.checkout;
-      const orderId = checkout?.order_id || orderRes.data?.order_id;
-      const orderAmount = checkout?.amount ?? orderRes.data?.amount;
-      const orderCurrency = checkout?.currency || orderRes.data?.currency || "INR";
-      const razorpayKeyId = checkout?.key_id || orderRes.data?.key_id || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "";
+      const checkout = subRes.data?.checkout;
+      const subscriptionId = checkout?.subscription_id || subRes.data?.subscription_id;
+      const razorpayKeyId = checkout?.key_id || subRes.data?.key_id || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "";
 
-      if (!orderRes.data?.success || !orderId || !orderAmount) {
-        throw new Error(orderRes.data?.error || "Failed to initialize payment checkout order.");
+      if (!subRes.data?.success || !subscriptionId) {
+        throw new Error(subRes.data?.error || "Failed to initialize recurring Razorpay subscription.");
       }
 
-      // 2. Open Razorpay Checkout Modal
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(
+          "srilekh_pending_rzp_checkout",
+          JSON.stringify({ companyId: targetCompany.id, subscriptionId, planId: plan.id, ts: Date.now() })
+        );
+      }
+
+      // 2. Open Razorpay Standard Checkout with subscription_id for mandate authorization
       await openRazorpayCheckout({
         key: razorpayKeyId,
-        amount: orderAmount,
-        currency: orderCurrency,
-        orderId,
+        subscriptionId,
         name: "SriLekh Accounting",
-        description: `${plan.name} Annual Subscription (+ 18% GST)`,
+        description: `${plan.name} (${plan.billing_interval.replace("_", " ")}) Subscription (+ 18% GST)`,
         prefill: {
           name: targetCompany.name,
           email: targetCompany.email || "",
@@ -323,23 +366,26 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
         },
         onSuccess: async (paymentData) => {
           try {
-            // 3. Cryptographically verify payment on backend
-            const verifyRes = await api.post("/api/v1/billing/checkout/verify/", {
+            // 3. Cryptographically verify subscription checkout callback on backend
+            const verifyRes = await api.post("/api/v1/billing/subscriptions/verify/", {
               company_id: targetCompany.id,
-              razorpay_order_id: paymentData.razorpay_order_id,
+              razorpay_subscription_id: paymentData.razorpay_subscription_id || subscriptionId,
               razorpay_payment_id: paymentData.razorpay_payment_id,
               razorpay_signature: paymentData.razorpay_signature,
             });
 
+            if (typeof window !== "undefined") {
+              window.localStorage.removeItem("srilekh_pending_rzp_checkout");
+            }
+
             if (verifyRes.data?.success) {
-              // Redirect to settings billing page with invoice confirmation
               router.push("/settings/billing?activated=true");
             } else {
-              setCheckoutError(verifyRes.data?.error || "Payment verification failed on the server. Please contact support.");
+              setCheckoutError(verifyRes.data?.error || "Subscription verification failed on the server. Please contact support.");
             }
           } catch (err: unknown) {
             setCheckoutError(
-              extractCheckoutErrorMessage(err, "Failed to verify payment with server.")
+              extractCheckoutErrorMessage(err, "Failed to verify subscription authorization with server.")
             );
           } finally {
             setProcessingPlanId(null);
@@ -347,12 +393,15 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
         },
         onError: (err: RazorpayErrorPayload | Error) => {
           setCheckoutError(
-            extractCheckoutErrorMessage(err, "Payment failed. Please try again.")
+            extractCheckoutErrorMessage(err, "Payment authorization failed. Please try again.")
           );
           setProcessingPlanId(null);
         },
         onDismiss: () => {
-          setCheckoutNotice("Payment checkout was cancelled. No charges were made — click a plan to try again.");
+          if (typeof window !== "undefined") {
+            window.localStorage.removeItem("srilekh_pending_rzp_checkout");
+          }
+          setCheckoutNotice("Subscription checkout was cancelled. No charges were made — click a plan to try again.");
           setProcessingPlanId(null);
         },
       });
@@ -402,6 +451,29 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
           </div>
         ) : null}
 
+        {/* Billing Interval Selector */}
+        <div className="flex flex-col items-center gap-2 pt-2">
+          <div className="inline-flex items-center p-1 rounded-xl bg-muted border border-border">
+            {(["monthly", "quarterly", "annual"] as const).map((intervalKey) => (
+              <button
+                key={intervalKey}
+                type="button"
+                onClick={() => setBillingInterval(intervalKey)}
+                className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  billingInterval === intervalKey
+                    ? "bg-[#162C5B] dark:bg-[#E28123] text-white shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {intervalKey === "annual" ? "Annual (Best Value)" : intervalKey === "quarterly" ? "Quarterly" : "Monthly"}
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Recurring billing via Razorpay Mandate (Card, UPI AutoPay, or eMandate). Cancel anytime.
+          </p>
+        </div>
+
         {checkoutNotice && !checkoutError && (
           <div role="status" className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300 flex items-center justify-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -419,10 +491,19 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
 
       {/* Pricing Cards */}
       <div className={embeddedInPricingPage ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch" : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mt-12"}>
-        {plans.map((plan) => {
+        {(plans.some((p) => p.billing_interval === billingInterval)
+          ? plans.filter((p) => p.billing_interval === billingInterval)
+          : plans
+        ).map((plan) => {
           const isCurrent = currentSubPlanId === plan.id;
-          const isPopular = plan.id === "pro_ai";
+          const isPopular = (plan.plan_code || plan.id) === "pro_ai";
           const isProcessing = processingPlanId === plan.id;
+          const periodSuffix =
+            plan.billing_interval === "monthly"
+              ? "/ month"
+              : plan.billing_interval === "quarterly"
+              ? "/ quarter"
+              : "/ year";
 
           return (
             <div
@@ -456,7 +537,7 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
                     <span className="text-3xl font-extrabold text-foreground">
                       ₹{Math.round(parseFloat(plan.base_amount_rupees)).toLocaleString("en-IN")}
                     </span>
-                    <span className="text-xs text-muted-foreground">/ year</span>
+                    <span className="text-xs text-muted-foreground">{periodSuffix}</span>
                   </div>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
                     + 18% GST (₹{plan.tax_amount_rupees}) = <strong>₹{plan.total_amount_rupees}</strong> total

@@ -16,6 +16,13 @@ class EntitlementService:
     SriLekh's plans control backend functionality, API access, and operational limits.
     """
 
+    GRACE_PERIOD_DAYS = 3
+
+    @classmethod
+    def get_grace_days(cls) -> int:
+        from django.conf import settings
+        return int(getattr(settings, 'SUBSCRIPTION_GRACE_DAYS', cls.GRACE_PERIOD_DAYS))
+
     @classmethod
     def sync_default_plans(cls) -> int:
         """
@@ -23,14 +30,18 @@ class EntitlementService:
         """
         created_or_updated = 0
         for plan_data in APPROVED_PLANS:
-            plan, created = SubscriptionPlan.objects.update_or_create(
+            SubscriptionPlan.objects.update_or_create(
                 id=plan_data["id"],
                 defaults={
+                    "plan_code": plan_data.get("plan_code", plan_data["id"]),
                     "name": plan_data["name"],
                     "tagline": plan_data["tagline"],
                     "description": plan_data["description"],
                     "target_persona": plan_data["target_persona"],
                     "billing_interval": plan_data["billing_interval"],
+                    "billing_period": plan_data.get("billing_period", "yearly"),
+                    "billing_interval_count": plan_data.get("billing_interval_count", 1),
+                    "default_total_count": plan_data.get("default_total_count", 10),
                     "base_amount_paise": plan_data["base_amount_paise"],
                     "tax_rate": plan_data["tax_rate"],
                     "tax_amount_paise": plan_data["tax_amount_paise"],
@@ -46,36 +57,56 @@ class EntitlementService:
         return created_or_updated
 
     @classmethod
+    def get_latest_company_subscription(cls, company_id) -> Optional[Subscription]:
+        """Returns the most recent subscription (including pending/halted/paused/authenticated) for billing UI."""
+        if not company_id:
+            return None
+        return (
+            Subscription.objects.filter(company_id=company_id)
+            .select_related('plan', 'pending_plan')
+            .order_by('-created_at')
+            .first()
+        )
+
+    @classmethod
     def get_company_subscription(cls, company_id) -> Optional[Subscription]:
         """
-        Retrieves the primary active subscription for the given company.
-        Cancelled subscriptions retain prepaid access until current_period_end unless ended_at has passed.
+        Retrieves the primary active/entitled subscription for the given company.
+        - active / cancelled: entitled until current_period_end (unless ended_at passed).
+        - pending / past_due: entitled within grace_until (or current_period_end if grace_until unset).
+        - authenticated: entitled only if within an explicit trial_end_at.
         """
         if not company_id:
             return None
         now = timezone.now()
         from django.db.models import Q
-        return Subscription.objects.filter(
-            company_id=company_id,
-            status__in=('active', 'cancelled'),
-            current_period_end__gte=now
-        ).filter(
-            Q(ended_at__isnull=True) | Q(ended_at__gte=now)
-        ).select_related('plan').first()
+        candidates = (
+            Subscription.objects.filter(
+                company_id=company_id,
+                status__in=('active', 'cancelled', 'pending', 'past_due', 'authenticated'),
+            )
+            .filter(Q(ended_at__isnull=True) | Q(ended_at__gte=now))
+            .select_related('plan', 'pending_plan')
+            .order_by('-created_at')
+        )
+        for sub in candidates:
+            if sub.is_currently_active:
+                return sub
+        return None
 
     @classmethod
     def get_company_entitlements(cls, company_id) -> Dict[str, Any]:
         """
-        Authoritative calculation of company entitlements, features, and limits.
-        Falls back to baseline free tier if no active subscription exists.
+        Authoritative calculation of company entitlements, access policy state, features, and limits.
+        Falls back to baseline free tier if no entitled subscription exists.
         """
+        now = timezone.now()
         sub = cls.get_company_subscription(company_id)
         if sub and sub.plan:
             plan = sub.plan
             features = dict(plan.features)
             limits = dict(plan.limits)
 
-            # Support subscription-level overrides via metadata (e.g. enterprise promotions or internal quotas)
             if isinstance(sub.metadata, dict):
                 custom_feats = sub.metadata.get("features")
                 if isinstance(custom_feats, dict):
@@ -84,26 +115,80 @@ class EntitlementService:
                 if isinstance(custom_lims, dict):
                     limits.update(custom_lims)
 
+            in_trial = bool(sub.trial_end_at and sub.trial_end_at >= now)
+            in_grace = sub.status in ('pending', 'past_due')
+            recovery_req = sub.status in ('pending', 'past_due', 'halted')
+            if sub.status == 'cancelled':
+                access_state = 'cancelled_prepaid'
+            elif in_grace:
+                access_state = 'grace_period'
+            elif in_trial:
+                access_state = 'trial'
+            else:
+                access_state = 'active'
+
             return {
                 "has_active_subscription": True,
+                "has_paid_access": True,
+                "access_state": access_state,
+                "in_trial": in_trial,
+                "in_grace_period": in_grace,
+                "payment_recovery_required": recovery_req,
+                "is_suspended": False,
+                "cancel_at_cycle_end": bool(sub.cancel_at_cycle_end or sub.status == 'cancelled'),
                 "subscription_id": str(sub.id),
                 "plan_id": plan.id,
+                "plan_code": plan.plan_code or plan.id,
                 "plan_name": plan.name,
                 "billing_interval": sub.billing_interval,
                 "status": sub.status,
+                "gateway_status": sub.gateway_status or sub.status,
                 "current_period_start": sub.current_period_start.isoformat(),
                 "current_period_end": sub.current_period_end.isoformat(),
+                "paid_through": sub.current_period_end.isoformat(),
+                "trial_end_at": sub.trial_end_at.isoformat() if sub.trial_end_at else None,
+                "grace_until": sub.grace_until.isoformat() if sub.grace_until else None,
                 "next_billing_at": sub.next_billing_at.isoformat() if sub.next_billing_at else None,
                 "features": features,
                 "limits": limits,
             }
 
-        # Baseline fallback
+        latest = cls.get_latest_company_subscription(company_id)
+        access_state = 'free'
+        recovery_req = False
+        is_suspended = False
+        if latest:
+            if latest.status == 'halted':
+                access_state = 'halted'
+                recovery_req = True
+                is_suspended = True
+            elif latest.status == 'paused':
+                access_state = 'paused'
+                is_suspended = True
+            elif latest.status in ('pending', 'past_due'):
+                access_state = 'grace_expired_suspended'
+                recovery_req = True
+                is_suspended = True
+            elif latest.status == 'authenticated' and latest.start_at and latest.start_at > now:
+                access_state = 'scheduled_future_start'
+            elif latest.status in ('expired', 'completed', 'cancelled'):
+                access_state = 'expired'
+
         baseline = dict(DEFAULT_BASELINE_ENTITLEMENTS)
         baseline["has_active_subscription"] = False
-        baseline["subscription_id"] = None
+        baseline["has_paid_access"] = False
+        baseline["access_state"] = access_state
+        baseline["in_trial"] = False
+        baseline["in_grace_period"] = False
+        baseline["payment_recovery_required"] = recovery_req
+        baseline["is_suspended"] = is_suspended
+        baseline["cancel_at_cycle_end"] = False
+        baseline["subscription_id"] = str(latest.id) if latest else None
         baseline["current_period_start"] = None
         baseline["current_period_end"] = None
+        baseline["paid_through"] = None
+        baseline["trial_end_at"] = None
+        baseline["grace_until"] = None
         baseline["next_billing_at"] = None
         return baseline
 

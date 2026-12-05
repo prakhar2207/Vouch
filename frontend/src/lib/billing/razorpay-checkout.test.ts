@@ -125,8 +125,46 @@ describe("Razorpay Standard Checkout Wrapper", () => {
     });
     assert.deepEqual(verifiedPayload, {
       razorpay_order_id: "order_growth_123",
+      razorpay_subscription_id: undefined,
       razorpay_payment_id: "pay_growth_456",
       razorpay_signature: "sig_789",
     });
+  });
+
+  it("opens Razorpay Subscription checkout using subscription_id without order_id", async () => {
+    let capturedOptions: Record<string, unknown> | null = null;
+
+    class MockRazorpay {
+      constructor(opts: Record<string, unknown>) {
+        capturedOptions = opts;
+      }
+      on() {}
+      open() {}
+    }
+
+    globalStore.window = { Razorpay: MockRazorpay };
+
+    let subPayload: RazorpayPaymentSuccessPayload | null = null;
+    await openRazorpayCheckout({
+      key: "rzp_test_unit_only",
+      subscriptionId: "sub_recurring_abc123",
+      onSuccess: (res) => {
+        subPayload = res;
+      },
+    });
+
+    assert.ok(capturedOptions);
+    const opts = capturedOptions as Record<string, unknown>;
+    assert.equal(opts.subscription_id, "sub_recurring_abc123");
+    assert.equal(opts.order_id, undefined);
+
+    const handler = opts.handler as (payload: RazorpayPaymentSuccessPayload) => void;
+    handler({
+      razorpay_subscription_id: "sub_recurring_abc123",
+      razorpay_payment_id: "pay_sub_999",
+      razorpay_signature: "sig_sub_999",
+    });
+    assert.equal(subPayload?.razorpay_subscription_id, "sub_recurring_abc123");
+    assert.equal(subPayload?.razorpay_payment_id, "pay_sub_999");
   });
 });

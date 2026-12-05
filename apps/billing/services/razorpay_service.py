@@ -33,6 +33,63 @@ class RazorpayService:
     MIN_ORDER_AMOUNT_PAISE = 100
 
     @classmethod
+    def get_environment(cls) -> str:
+        key_id = cls.get_key_id()
+        if key_id.startswith("rzp_live_"):
+            return "live"
+        if key_id.startswith("rzp_test_"):
+            return "test"
+        if hasattr(settings, "RAZORPAY_ENVIRONMENT"):
+            env_val = str(getattr(settings, "RAZORPAY_ENVIRONMENT") or "test").strip().lower()
+            return "live" if env_val == "live" else "test"
+        return "test"
+
+    @classmethod
+    def is_plan_change_supported(cls, payment_method_type: str) -> tuple[bool, str]:
+        """
+        Enforces Razorpay documented payment-method restrictions on subscription updates.
+        UPI AutoPay mandates do not support mid-cycle plan/amount/quantity PATCH updates.
+        """
+        pm = (payment_method_type or "").strip().lower()
+        if pm in ("upi", "upi_autopay"):
+            return (
+                False,
+                "UPI AutoPay subscriptions cannot be upgraded or downgraded in-place on Razorpay. "
+                "Please cancel future renewals at cycle end and subscribe to the new plan."
+            )
+        return True, ""
+
+    @classmethod
+    def _execute_gateway_call(cls, action: str, fn):
+        """
+        Shared Razorpay SDK call wrapper normalizing authentication, bad-request,
+        and transient gateway/network exceptions without duplicating error handlers.
+        """
+        import razorpay
+        bad_request_err = getattr(razorpay.errors, 'BadRequestError', Exception)
+        gateway_err = getattr(razorpay.errors, 'GatewayError', Exception)
+        server_err = getattr(razorpay.errors, 'ServerError', Exception)
+
+        try:
+            return fn()
+        except (RazorpayAuthError, RazorpayAPIError, ValidationError):
+            raise
+        except bad_request_err as e:
+            msg = str(e)
+            lower_msg = msg.lower()
+            if any(token in lower_msg for token in ("authentication", "unauthorized", "api_key", "invalid key", "key_id")):
+                logger.error(f"Razorpay authentication failed during {action}: {msg}")
+                raise RazorpayAuthError("Razorpay authentication failed. Verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.")
+            logger.error(f"Razorpay BadRequestError during {action}: {msg}")
+            raise ValidationError(f"Razorpay rejected {action}: {msg}")
+        except (gateway_err, server_err, requests.exceptions.RequestException) as e:
+            logger.error(f"Razorpay upstream API error during {action}: {e}")
+            raise RazorpayAPIError("Razorpay payment gateway is temporarily unavailable. Please try again.")
+        except Exception as e:
+            logger.error(f"Unexpected error during Razorpay {action}: {e}", exc_info=True)
+            raise RazorpayAPIError(f"Unexpected error communicating with Razorpay during {action}.")
+
+    @classmethod
     def get_key_id(cls) -> str:
         if hasattr(settings, 'RAZORPAY_KEY_ID'):
             return str(getattr(settings, 'RAZORPAY_KEY_ID') or '').strip()
@@ -95,34 +152,164 @@ class RazorpayService:
 
         client = cls.get_client()
 
-        import razorpay
-        bad_request_err = getattr(razorpay.errors, 'BadRequestError', Exception)
-        gateway_err = getattr(razorpay.errors, 'GatewayError', Exception)
-        server_err = getattr(razorpay.errors, 'ServerError', Exception)
-
-        try:
+        def _call():
             order = client.order.create(data=data)
             if not isinstance(order, dict) or not order.get("id"):
                 raise RazorpayAPIError("Razorpay API returned an invalid order response.")
             return order
-        except RazorpayAuthError:
-            raise
-        except bad_request_err as e:
-            msg = str(e)
-            lower_msg = msg.lower()
-            if any(token in lower_msg for token in ("authentication", "unauthorized", "api_key", "invalid key", "key_id")):
-                logger.error(f"Razorpay authentication failed during order creation: {msg}")
-                raise RazorpayAuthError("Razorpay authentication failed. Verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.")
-            logger.error(f"Razorpay BadRequestError during order creation: {msg}")
-            raise RazorpayAPIError("Razorpay rejected order creation request.")
-        except (gateway_err, server_err, requests.exceptions.RequestException) as e:
-            logger.error(f"Razorpay upstream API error during order creation: {e}")
-            raise RazorpayAPIError("Razorpay payment gateway is temporarily unavailable. Please try again.")
-        except RazorpayAPIError:
-            raise
-        except Exception as e:
-            logger.error(f"Unexpected error creating Razorpay order: {e}", exc_info=True)
-            raise RazorpayAPIError("Unexpected error communicating with Razorpay payment gateway.")
+
+        try:
+            return cls._execute_gateway_call("order creation", _call)
+        except ValidationError as e:
+            # Preserve historical APIError contract for invalid order payload rejected by gateway
+            raise RazorpayAPIError("Razorpay rejected order creation request.") from e
+
+    # ==========================================
+    # Razorpay Plans & Subscriptions APIs
+    # ==========================================
+
+    @classmethod
+    def create_plan(
+        cls,
+        period: str,
+        interval: int,
+        name: str,
+        amount_paise: int,
+        currency: str = 'INR',
+        description: str = '',
+        notes: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Creates a Razorpay Plan via POST /v1/plans."""
+        amount_int = int(amount_paise)
+        if amount_int < cls.MIN_ORDER_AMOUNT_PAISE:
+            raise ValidationError("Plan amount must be at least 100 paise (INR 1.00).")
+
+        payload = {
+            "period": (period or "yearly").strip().lower(),
+            "interval": int(interval or 1),
+            "item": {
+                "name": str(name).strip()[:100],
+                "amount": amount_int,
+                "currency": (currency or "INR").strip().upper(),
+                "description": str(description or name).strip()[:255],
+            },
+        }
+        if notes:
+            payload["notes"] = notes
+
+        client = cls.get_client()
+
+        def _call():
+            plan = client.plan.create(data=payload)
+            if not isinstance(plan, dict) or not plan.get("id"):
+                raise RazorpayAPIError("Razorpay API returned an invalid plan response.")
+            return plan
+
+        return cls._execute_gateway_call("plan creation", _call)
+
+    @classmethod
+    def fetch_plan(cls, plan_id: str) -> Dict[str, Any]:
+        client = cls.get_client()
+        return cls._execute_gateway_call("plan fetch", lambda: client.plan.fetch(plan_id))
+
+    @classmethod
+    def create_subscription(
+        cls,
+        razorpay_plan_id: str,
+        total_count: int,
+        quantity: int = 1,
+        customer_notify: bool = True,
+        start_at: Optional[int] = None,
+        expire_by: Optional[int] = None,
+        addons: Optional[list] = None,
+        offer_id: Optional[str] = None,
+        notes: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Creates a Razorpay Subscription via POST /v1/subscriptions."""
+        if not razorpay_plan_id:
+            raise ValidationError("razorpay_plan_id is required to create a subscription.")
+
+        payload: Dict[str, Any] = {
+            "plan_id": razorpay_plan_id,
+            "total_count": max(1, int(total_count)),
+            "quantity": max(1, int(quantity)),
+            "customer_notify": 1 if customer_notify else 0,
+        }
+        if start_at is not None:
+            payload["start_at"] = int(start_at)
+        if expire_by is not None:
+            payload["expire_by"] = int(expire_by)
+        if addons:
+            payload["addons"] = addons
+        if offer_id:
+            payload["offer_id"] = str(offer_id).strip()
+        if notes:
+            payload["notes"] = notes
+
+        client = cls.get_client()
+
+        def _call():
+            sub = client.subscription.create(data=payload)
+            if not isinstance(sub, dict) or not sub.get("id"):
+                raise RazorpayAPIError("Razorpay API returned an invalid subscription response.")
+            return sub
+
+        return cls._execute_gateway_call("subscription creation", _call)
+
+    @classmethod
+    def fetch_subscription(cls, subscription_id: str) -> Dict[str, Any]:
+        client = cls.get_client()
+        return cls._execute_gateway_call("subscription fetch", lambda: client.subscription.fetch(subscription_id))
+
+    @classmethod
+    def update_subscription(cls, subscription_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Updates a subscription via PATCH /v1/subscriptions/:id."""
+        client = cls.get_client()
+        return cls._execute_gateway_call("subscription update", lambda: client.subscription.edit(subscription_id, payload))
+
+    @classmethod
+    def fetch_pending_update(cls, subscription_id: str) -> Dict[str, Any]:
+        client = cls.get_client()
+        return cls._execute_gateway_call("subscription pending update fetch", lambda: client.subscription.pending_update(subscription_id))
+
+    @classmethod
+    def cancel_scheduled_changes(cls, subscription_id: str) -> Dict[str, Any]:
+        client = cls.get_client()
+        return cls._execute_gateway_call("cancel scheduled subscription changes", lambda: client.subscription.cancel_scheduled_changes(subscription_id))
+
+    @classmethod
+    def cancel_subscription(cls, subscription_id: str, cancel_at_cycle_end: bool = True) -> Dict[str, Any]:
+        """Cancels a subscription via POST /v1/subscriptions/:id/cancel."""
+        client = cls.get_client()
+        payload = {"cancel_at_cycle_end": 1 if cancel_at_cycle_end else 0}
+        return cls._execute_gateway_call("subscription cancellation", lambda: client.subscription.cancel(subscription_id, payload))
+
+    @classmethod
+    def pause_subscription(cls, subscription_id: str, pause_at: str = "now") -> Dict[str, Any]:
+        """Pauses an active subscription via POST /v1/subscriptions/:id/pause."""
+        client = cls.get_client()
+        return cls._execute_gateway_call("subscription pause", lambda: client.subscription.pause(subscription_id, {"pause_at": pause_at}))
+
+    @classmethod
+    def resume_subscription(cls, subscription_id: str, resume_at: str = "now") -> Dict[str, Any]:
+        """Resumes a paused subscription via POST /v1/subscriptions/:id/resume."""
+        client = cls.get_client()
+        return cls._execute_gateway_call("subscription resume", lambda: client.subscription.resume(subscription_id, {"resume_at": resume_at}))
+
+    @classmethod
+    def fetch_payment(cls, payment_id: str) -> Dict[str, Any]:
+        client = cls.get_client()
+        return cls._execute_gateway_call("payment fetch", lambda: client.payment.fetch(payment_id))
+
+    @classmethod
+    def fetch_invoice(cls, invoice_id: str) -> Dict[str, Any]:
+        client = cls.get_client()
+        return cls._execute_gateway_call("invoice fetch", lambda: client.invoice.fetch(invoice_id))
+
+    @classmethod
+    def fetch_subscription_invoices(cls, subscription_id: str) -> Dict[str, Any]:
+        client = cls.get_client()
+        return cls._execute_gateway_call("subscription invoices fetch", lambda: client.invoice.all({"subscription_id": subscription_id}))
 
     @classmethod
     def verify_payment_signature(
@@ -201,6 +388,16 @@ class RazorpayService:
         """
         secret = cls.get_key_secret()
         msg = f"{order_id}|{payment_id}".encode('utf-8')
+        return hmac.new(secret.encode('utf-8'), msg, hashlib.sha256).hexdigest()
+
+    @classmethod
+    def compute_subscription_signature(cls, subscription_id: str, payment_id: str) -> str:
+        """
+        Utility for automated testing: computes valid subscription checkout HMAC signature.
+        Payload: {razorpay_payment_id}|{razorpay_subscription_id}
+        """
+        secret = cls.get_key_secret()
+        msg = f"{payment_id}|{subscription_id}".encode('utf-8')
         return hmac.new(secret.encode('utf-8'), msg, hashlib.sha256).hexdigest()
 
     @classmethod

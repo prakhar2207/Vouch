@@ -1,7 +1,8 @@
 "use client";
 
 export interface RazorpayPaymentSuccessPayload {
-  razorpay_order_id: string;
+  razorpay_order_id?: string;
+  razorpay_subscription_id?: string;
   razorpay_payment_id: string;
   razorpay_signature: string;
 }
@@ -33,9 +34,10 @@ declare global {
 
 export interface RazorpayCheckoutOptions {
   key: string;
-  amount: number;
-  currency: string;
-  orderId: string;
+  amount?: number;
+  currency?: string;
+  orderId?: string;
+  subscriptionId?: string;
   name?: string;
   description?: string;
   prefill?: {
@@ -112,7 +114,8 @@ export async function openRazorpayCheckout(options: RazorpayCheckoutOptions): Pr
     return;
   }
 
-  if (!options.orderId || !Number.isFinite(options.amount) || options.amount < 100) {
+  const isSubscription = Boolean(options.subscriptionId && options.subscriptionId.trim());
+  if (!isSubscription && (!options.orderId || !Number.isFinite(options.amount) || (options.amount ?? 0) < 100)) {
     const err = new Error("Invalid payment order parameters.");
     if (options.onError) {
       options.onError(err);
@@ -134,13 +137,10 @@ export async function openRazorpayCheckout(options: RazorpayCheckoutOptions): Pr
   let paymentSucceeded = false;
   let paymentFailed = false;
 
-  const rzpOptions = {
+  const rzpOptions: Record<string, unknown> = {
     key: publishableKey,
-    amount: Math.round(options.amount),
-    currency: options.currency || "INR",
     name: options.name || "SriLekh Accounting",
     description: options.description || "SriLekh Cloud Subscription",
-    order_id: options.orderId,
     prefill: {
       name: options.prefill?.name || "",
       email: options.prefill?.email || "",
@@ -154,6 +154,7 @@ export async function openRazorpayCheckout(options: RazorpayCheckoutOptions): Pr
       paymentSucceeded = true;
       options.onSuccess({
         razorpay_order_id: response.razorpay_order_id,
+        razorpay_subscription_id: response.razorpay_subscription_id || options.subscriptionId,
         razorpay_payment_id: response.razorpay_payment_id,
         razorpay_signature: response.razorpay_signature,
       });
@@ -166,6 +167,14 @@ export async function openRazorpayCheckout(options: RazorpayCheckoutOptions): Pr
       },
     },
   };
+
+  if (isSubscription) {
+    rzpOptions.subscription_id = options.subscriptionId;
+  } else {
+    rzpOptions.amount = Math.round(options.amount || 0);
+    rzpOptions.currency = options.currency || "INR";
+    rzpOptions.order_id = options.orderId;
+  }
 
   try {
     const razorpayInstance = new window.Razorpay(rzpOptions);

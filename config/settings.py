@@ -322,6 +322,11 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': 60.0,  # Sweeps every 60 seconds for interrupted or pending reconciliation jobs (Round 2.4.6 P1)
         'options': {'expires': 55.0},
     },
+    'reconcile-razorpay-subscriptions': {
+        'task': 'apps.billing.tasks.reconcile_open_subscriptions_task',
+        'schedule': 3600.0,  # Hourly reconciliation sweep for missed/delayed Razorpay subscription webhooks
+        'options': {'expires': 3500.0},
+    },
 }
 
 # Off-site Disaster Recovery & Cloud Storage Settings

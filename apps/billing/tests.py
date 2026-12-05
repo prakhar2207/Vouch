@@ -125,9 +125,10 @@ class BillingAndSubscriptionTests(TestCase):
         data = response.json()
         self.assertTrue(data.get("success"))
         plans = data.get("plans")
-        self.assertEqual(len(plans), 4)
+        self.assertEqual(len(plans), 12)
         plan_ids = [p["id"] for p in plans]
-        self.assertListEqual(plan_ids, ["starter", "growth", "pro_ai", "enterprise"])
+        for expected_id in ["starter", "growth", "pro_ai", "enterprise", "starter_monthly", "growth_monthly", "starter_quarterly"]:
+            self.assertIn(expected_id, plan_ids)
 
         # Check starter amounts: 599 + 18% GST = 706.82
         starter = next(p for p in plans if p["id"] == "starter")

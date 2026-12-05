@@ -31,19 +31,34 @@ class InvoiceService:
     """
 
     @classmethod
-    def generate_invoice_number(cls) -> str:
+    def generate_invoice_number(cls, prefix_code: str = "SL-INV") -> str:
         """
-        Generates sequentially increasing invoice number: SL-INV-{YYYY}{MM}-{seq:04d}
+        Generates sequentially increasing invoice/credit-note number under row lock:
+        SL-INV-{YYYY}{MM}-{seq:04d}
+        Must be called inside transaction.atomic().
         """
         now = timezone.now()
-        prefix = f"SL-INV-{now.year}{now.month:02d}-"
-        last_invoice = BillingInvoice.objects.filter(
-            invoice_number__startswith=prefix
-        ).order_by('-invoice_number').first()
+        prefix = f"{prefix_code}-{now.year}{now.month:02d}-"
+        if prefix_code == "SL-CN":
+            last_obj = (
+                BillingInvoice.objects.select_for_update()
+                .filter(credit_note_number__startswith=prefix)
+                .order_by('-credit_note_number')
+                .first()
+            )
+            last_str = last_obj.credit_note_number if last_obj else ""
+        else:
+            last_obj = (
+                BillingInvoice.objects.select_for_update()
+                .filter(invoice_number__startswith=prefix)
+                .order_by('-invoice_number')
+                .first()
+            )
+            last_str = last_obj.invoice_number if last_obj else ""
 
-        if last_invoice:
+        if last_str:
             try:
-                last_seq = int(last_invoice.invoice_number.split('-')[-1])
+                last_seq = int(last_str.split('-')[-1])
                 seq = last_seq + 1
             except Exception:
                 seq = 1
@@ -56,15 +71,30 @@ class InvoiceService:
     def create_invoice_for_transaction(
         cls,
         transaction_obj: PaymentTransaction,
-        subscription_obj: Optional[Subscription] = None
+        subscription_obj: Optional[Subscription] = None,
+        razorpay_invoice_id: Optional[str] = None,
+        cycle_number: Optional[int] = None,
+        period_start=None,
+        period_end=None,
     ) -> BillingInvoice:
         """
         Creates a BillingInvoice record and generates its PDF idempotently.
+        Safe under concurrent webhook deliveries via transaction.atomic() + select_for_update().
         """
+        clean_rzp_inv = (razorpay_invoice_id or transaction_obj.razorpay_invoice_id or "").strip() or None
+
         with transaction.atomic():
-            existing_invoice = BillingInvoice.objects.filter(transaction=transaction_obj).first()
+            existing_invoice = BillingInvoice.objects.select_for_update().filter(transaction=transaction_obj).first()
             if existing_invoice:
+                if clean_rzp_inv and not existing_invoice.razorpay_invoice_id:
+                    existing_invoice.razorpay_invoice_id = clean_rzp_inv
+                    existing_invoice.save(update_fields=['razorpay_invoice_id', 'updated_at'])
                 return existing_invoice
+
+            if clean_rzp_inv:
+                existing_by_rzp = BillingInvoice.objects.select_for_update().filter(razorpay_invoice_id=clean_rzp_inv).first()
+                if existing_by_rzp:
+                    return existing_by_rzp
 
             company = transaction_obj.company
             user = transaction_obj.user
@@ -73,12 +103,15 @@ class InvoiceService:
 
             plan_name = plan.name if plan else "SriLekh Subscription"
             plan_desc = plan.description if plan else "SriLekh Cloud Accounting Subscription"
-            period_start = sub.current_period_start.date() if sub else timezone.localdate()
-            period_end = sub.current_period_end.date() if sub else timezone.localdate()
+            p_start = period_start or (sub.current_period_start.date() if sub else timezone.localdate())
+            p_end = period_end or (sub.current_period_end.date() if sub else timezone.localdate())
 
             # Base taxable amount vs 18% GST split
             total_paise = transaction_obj.amount_paise
-            taxable_paise = plan.base_amount_paise if plan else int(round(total_paise / 1.18))
+            if plan and total_paise == plan.total_amount_paise:
+                taxable_paise = plan.base_amount_paise
+            else:
+                taxable_paise = int(round(total_paise / 1.18))
             tax_paise = total_paise - taxable_paise
 
             # Check intra-state (UP state code '09') vs inter-state
@@ -102,14 +135,18 @@ class InvoiceService:
                 user=user,
                 subscription=sub,
                 transaction=transaction_obj,
+                razorpay_invoice_id=clean_rzp_inv,
+                razorpay_subscription_id=(sub.razorpay_subscription_id if sub else transaction_obj.razorpay_subscription_id) or "",
+                razorpay_payment_id=transaction_obj.razorpay_payment_id or "",
+                cycle_number=cycle_number,
                 customer_name=company.name,
                 customer_email=company.email or (user.email if user else ""),
                 customer_address=f"{company.address}, {company.city} - {company.pincode}".strip(', -'),
                 customer_gstin=company.gstin or "",
                 plan_name=plan_name,
                 plan_description=plan_desc,
-                billing_period_start=period_start,
-                billing_period_end=period_end,
+                billing_period_start=p_start,
+                billing_period_end=p_end,
                 taxable_amount_paise=taxable_paise,
                 cgst_amount_paise=cgst_paise,
                 sgst_amount_paise=sgst_paise,
@@ -135,6 +172,25 @@ class InvoiceService:
                 logger.error(f"Failed to generate invoice PDF for {invoice.invoice_number}: {e}")
 
             return invoice
+
+    @classmethod
+    def mark_invoice_refunded(
+        cls,
+        transaction_obj: PaymentTransaction,
+        refunded_amount_paise: Optional[int] = None,
+    ) -> Optional[BillingInvoice]:
+        """Reconciles a refund against the local BillingInvoice and assigns a credit note number."""
+        with transaction.atomic():
+            inv = BillingInvoice.objects.select_for_update().filter(transaction=transaction_obj).first()
+            if not inv:
+                return None
+            refund_amt = int(refunded_amount_paise or inv.total_amount_paise)
+            inv.refunded_amount_paise = min(inv.total_amount_paise, refund_amt)
+            inv.status = 'refunded' if inv.refunded_amount_paise >= inv.total_amount_paise else 'partially_refunded'
+            if not inv.credit_note_number:
+                inv.credit_note_number = cls.generate_invoice_number(prefix_code="SL-CN")
+            inv.save(update_fields=['refunded_amount_paise', 'status', 'credit_note_number', 'updated_at'])
+            return inv
 
     @classmethod
     def render_invoice_pdf(cls, invoice: BillingInvoice) -> bytes:
