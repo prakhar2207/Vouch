@@ -133,6 +133,11 @@ export default function HealthPage() {
       router.push("/login");
       return;
     }
+    // Never show the prior tenant's report while the newly selected company loads.
+    setReport(null);
+    setCompanyId(activeCompanyId || "");
+    setLoading(true);
+    healthAbortRef.current?.abort();
     initializeData();
     return () => {
       healthAbortRef.current?.abort();
@@ -183,6 +188,8 @@ export default function HealthPage() {
 
     setRefreshing(true);
     setError(null);
+    // A failed audit must not leave an old report looking like the current company's result.
+    setReport(null);
     try {
       const res = await api.get(`/api/v1/accounting/health/?company_id=${targetCid}`, {
         headers: { "X-Company-ID": targetCid },
