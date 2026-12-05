@@ -1,13 +1,15 @@
 import datetime
 from decimal import Decimal
 from typing import Dict, Any, List, Optional
-from django.db.models import Sum, Count, Q, Avg
+from django.db.models import Sum, Count, Q, Avg, F
 from django.utils import timezone
 
 from apps.companies.models import Company
 from apps.ledgers.models import Ledger
 from apps.accounting.models import Voucher, VoucherItem, LedgerEntry, PaymentAllocation, BankTransaction, AccountingFinding
 from apps.inventory.models import Product
+
+_BATCH_OPS_KEY = object()
 
 class AccountingIntegrityEngine:
     """
@@ -23,13 +25,14 @@ class AccountingIntegrityEngine:
         category: str,
         title: str,
         defaults: Dict[str, Any],
-        existing_findings_map: Optional[Dict[str, AccountingFinding]] = None
+        existing_findings_map: Optional[Dict[Any, Any]] = None
     ) -> AccountingFinding:
         """
         Gets existing finding or creates new one without executing redundant SELECT/UPDATE queries.
-        Updates fields in-memory if existing finding has changed.
+        Updates fields in-memory if existing finding has changed and batches DB writes when run via run_all_checks.
         """
         finding = None
+        batch_ops = existing_findings_map.get(_BATCH_OPS_KEY) if existing_findings_map is not None else None
         if existing_findings_map is not None:
             finding = existing_findings_map.get((category, title)) or existing_findings_map.get(title)
         else:
@@ -50,15 +53,29 @@ class AccountingIntegrityEngine:
                     setattr(finding, k, val)
                     changed = True
             if changed:
-                finding.save()
+                if batch_ops is not None:
+                    batch_ops["updates"][finding.id] = finding
+                else:
+                    finding.save()
         else:
-            finding = AccountingFinding.objects.create(
-                company=company,
-                category=category,
-                title=title,
-                is_resolved=False,
-                **defaults
-            )
+            if batch_ops is not None:
+                finding = AccountingFinding(
+                    company=company,
+                    category=category,
+                    title=title,
+                    is_resolved=False,
+                    created_at=timezone.now(),
+                    **defaults
+                )
+                batch_ops["creates"].append(finding)
+            else:
+                finding = AccountingFinding.objects.create(
+                    company=company,
+                    category=category,
+                    title=title,
+                    is_resolved=False,
+                    **defaults
+                )
             if existing_findings_map is not None:
                 existing_findings_map[(category, title)] = finding
                 existing_findings_map[title] = finding
@@ -73,11 +90,13 @@ class AccountingIntegrityEngine:
         """
         # Prefetch ALL unresolved findings for this company in 1 single query
         existing_findings_list = list(AccountingFinding.objects.filter(company=company, is_resolved=False))
-        existing_findings_map: Dict[Any, AccountingFinding] = {
+        existing_findings_map: Dict[Any, Any] = {
             f.title: f for f in existing_findings_list
         }
         for f in existing_findings_list:
             existing_findings_map[(f.category, f.title)] = f
+        batch_ops: Dict[str, Any] = {"creates": [], "updates": {}}
+        existing_findings_map[_BATCH_OPS_KEY] = batch_ops
 
         # Query bank transaction status counts once in 1 query for reconciliation check and score deduction
         bank_status_counts = dict(
@@ -102,21 +121,23 @@ class AccountingIntegrityEngine:
         findings.extend(cls.check_document_numbering(company, existing_findings_map=existing_findings_map))
         findings.extend(cls.check_tds_compliance(company, existing_findings_map=existing_findings_map))
 
-        # Retire/resolve any historical MARGIN_RISK / UNUSUAL_ACTIVITY findings
-        AccountingFinding.objects.filter(
-            company=company,
-            category__in=['MARGIN_RISK', 'UNUSUAL_ACTIVITY'],
-            is_resolved=False
-        ).update(
-            is_resolved=True,
-            resolved_at=timezone.now()
-        )
+        # Persist all new and modified findings in at most 2 batch queries
+        if batch_ops["creates"]:
+            AccountingFinding.objects.bulk_create(batch_ops["creates"])
+        if batch_ops["updates"]:
+            AccountingFinding.objects.bulk_update(
+                list(batch_ops["updates"].values()),
+                fields=[
+                    "category", "severity", "description", "evidence",
+                    "expected_state", "actual_state", "probable_cause",
+                    "suggested_action", "confidence", "fix_action"
+                ]
+            )
 
-        # Single batch auto-resolve: resolve any previously open findings that are no longer detected
+        # Single batch auto-resolve: resolve any previously open findings (including legacy MARGIN_RISK/UNUSUAL_ACTIVITY) no longer detected
         detected_ids = {f.id for f in findings if f.id}
-        stale_findings = [f for f in existing_findings_list if f.id not in detected_ids]
-        if stale_findings:
-            stale_ids = [f.id for f in stale_findings]
+        stale_ids = [f.id for f in existing_findings_list if f.id not in detected_ids]
+        if stale_ids:
             AccountingFinding.objects.filter(id__in=stale_ids).update(
                 is_resolved=True,
                 resolved_at=timezone.now()
@@ -242,9 +263,9 @@ class AccountingIntegrityEngine:
             )
             findings.append(finding)
         elif existing_findings_map is None:
-            stale = AccountingFinding.objects.filter(company=company, category='TRIAL_BALANCE', is_resolved=False)
-            if stale.exists():
-                stale.update(is_resolved=True, resolved_at=timezone.now())
+            AccountingFinding.objects.filter(company=company, category='TRIAL_BALANCE', is_resolved=False).update(
+                is_resolved=True, resolved_at=timezone.now()
+            )
 
         return findings
 
@@ -351,35 +372,36 @@ class AccountingIntegrityEngine:
     def check_payment_allocations(cls, company: Company, existing_findings_map: Optional[Dict[str, Any]] = None) -> List[AccountingFinding]:
         """3. Check: Payment allocations do not exceed invoice total or cross company boundaries."""
         findings = []
-        allocs = PaymentAllocation.objects.filter(company=company).select_related(
-            'payment_voucher', 'invoice_voucher'
-        ).defer(
-            'payment_voucher__attachment_data', 'payment_voucher__attachment_mime',
-            'invoice_voucher__attachment_data', 'invoice_voucher__attachment_mime'
+        cross_company_allocs = PaymentAllocation.objects.filter(
+            company=company,
+            payment_voucher__isnull=False,
+            invoice_voucher__isnull=False,
+        ).exclude(
+            payment_voucher__company_id=F('invoice_voucher__company_id')
+        ).select_related('payment_voucher', 'invoice_voucher').only(
+            'id',
+            'payment_voucher__id', 'payment_voucher__voucher_number',
+            'invoice_voucher__id', 'invoice_voucher__voucher_number',
         )
 
-        for alloc in allocs:
-            if not alloc.payment_voucher or not alloc.invoice_voucher:
-                continue
-            # Cross company check
-            if alloc.payment_voucher.company_id != alloc.invoice_voucher.company_id:
-                finding = cls._get_or_create_finding(
-                    company=company,
-                    category='PAYMENT',
-                    title=f"Cross-company payment allocation #{alloc.id}",
-                    defaults={
-                        "severity": "CRITICAL",
-                        "description": f"Payment #{alloc.payment_voucher.voucher_number} is allocated to invoice #{alloc.invoice_voucher.voucher_number} from another company.",
-                        "evidence": {"allocation_id": str(alloc.id)},
-                        "expected_state": "Allocations must stay strictly within the same company.",
-                        "actual_state": "Cross-company leak detected.",
-                        "probable_cause": "Corrupted offline command sync or invalid foreign key assignment.",
-                        "suggested_action": "Remove illegal cross-company allocation.",
-                        "confidence": 1.0
-                    },
-                    existing_findings_map=existing_findings_map
-                )
-                findings.append(finding)
+        for alloc in cross_company_allocs:
+            finding = cls._get_or_create_finding(
+                company=company,
+                category='PAYMENT',
+                title=f"Cross-company payment allocation #{alloc.id}",
+                defaults={
+                    "severity": "CRITICAL",
+                    "description": f"Payment #{alloc.payment_voucher.voucher_number} is allocated to invoice #{alloc.invoice_voucher.voucher_number} from another company.",
+                    "evidence": {"allocation_id": str(alloc.id)},
+                    "expected_state": "Allocations must stay strictly within the same company.",
+                    "actual_state": "Cross-company leak detected.",
+                    "probable_cause": "Corrupted offline command sync or invalid foreign key assignment.",
+                    "suggested_action": "Remove illegal cross-company allocation.",
+                    "confidence": 1.0
+                },
+                existing_findings_map=existing_findings_map
+            )
+            findings.append(finding)
 
         # Check for over-allocated invoices (1 grouped query instead of N+1)
         alloc_totals = PaymentAllocation.objects.filter(
@@ -391,76 +413,93 @@ class AccountingIntegrityEngine:
 
         active_overalloc_titles = set()
         if alloc_map:
-            invoices = Voucher.objects.filter(
-                company=company,
-                id__in=list(alloc_map.keys()),
-                voucher_type__in=['SALES', 'PURCHASE', 'OPENING_INVOICE', 'OPENING_BILL'],
-                status='POSTED'
-            ).only('id', 'voucher_number', 'total_amount', 'party_ledger_id').defer('attachment_data', 'attachment_mime')
+            invoices = list(
+                Voucher.objects.filter(
+                    company=company,
+                    id__in=list(alloc_map.keys()),
+                    voucher_type__in=['SALES', 'PURCHASE', 'OPENING_INVOICE', 'OPENING_BILL'],
+                    status='POSTED'
+                ).select_related('party_ledger').only(
+                    'id', 'voucher_number', 'total_amount', 'party_ledger_id',
+                    'party_ledger__id', 'party_ledger__name'
+                )
+            )
+            overalloc_invoices = [
+                inv for inv in invoices
+                if alloc_map.get(inv.id, Decimal('0.00')) > Decimal(str(inv.total_amount or '0.00')) + Decimal('0.05')
+            ]
+            linked_alloc_map: Dict[Any, List[PaymentAllocation]] = {}
+            if overalloc_invoices:
+                overalloc_ids = [inv.id for inv in overalloc_invoices]
+                for la in PaymentAllocation.objects.filter(
+                    invoice_voucher_id__in=overalloc_ids
+                ).select_related('payment_voucher', 'payment_voucher__party_ledger').only(
+                    'id', 'invoice_voucher_id', 'allocated_amount',
+                    'payment_voucher__id', 'payment_voucher__voucher_number', 'payment_voucher__party_ledger_id',
+                    'payment_voucher__party_ledger__id', 'payment_voucher__party_ledger__name',
+                ):
+                    linked_alloc_map.setdefault(la.invoice_voucher_id, []).append(la)
 
-            for inv in invoices:
+            for inv in overalloc_invoices:
                 total_alloc = alloc_map.get(inv.id, Decimal('0.00'))
                 inv_total = Decimal(str(inv.total_amount or '0.00'))
-                if total_alloc > inv_total + Decimal('0.05'):
-                    title = f"Invoice #{inv.voucher_number} is over-allocated"
-                    active_overalloc_titles.add(title)
+                title = f"Invoice #{inv.voucher_number} is over-allocated"
+                active_overalloc_titles.add(title)
 
-                    # Forensic inspection: check if any allocations are cross-party
-                    linked_allocs = PaymentAllocation.objects.filter(invoice_voucher=inv).select_related('payment_voucher', 'payment_voucher__party_ledger')
-                    cross_party_details = []
-                    for la in linked_allocs:
-                        if la.payment_voucher and la.payment_voucher.party_ledger_id != inv.party_ledger_id:
-                            p_name = la.payment_voucher.party_ledger.name if la.payment_voucher.party_ledger else 'Unknown'
-                            cross_party_details.append(f"Payment #{la.payment_voucher.voucher_number} from '{p_name}' (₹{la.allocated_amount})")
+                # Forensic inspection: check if any allocations are cross-party
+                linked_allocs = linked_alloc_map.get(inv.id, [])
+                cross_party_details = []
+                for la in linked_allocs:
+                    if la.payment_voucher and la.payment_voucher.party_ledger_id != inv.party_ledger_id:
+                        p_name = la.payment_voucher.party_ledger.name if la.payment_voucher.party_ledger else 'Unknown'
+                        cross_party_details.append(f"Payment #{la.payment_voucher.voucher_number} from '{p_name}' (₹{la.allocated_amount})")
 
-                    if cross_party_details:
-                        probable_cause = f"Invoice party was updated, but allocations from earlier party/cash remained attached: {', '.join(cross_party_details)}."
-                        suggested_action = "Decouple obsolete cross-party allocations to restore clean open invoice balance."
-                    else:
-                        probable_cause = f"Invoice total was reduced or payment allocated exceeds invoice amount by ₹{total_alloc - inv_total}."
-                        suggested_action = "Trim excess allocation and restore unallocated balance to payment voucher."
+                if cross_party_details:
+                    probable_cause = f"Invoice party was updated, but allocations from earlier party/cash remained attached: {', '.join(cross_party_details)}."
+                    suggested_action = "Decouple obsolete cross-party allocations to restore clean open invoice balance."
+                else:
+                    probable_cause = f"Invoice total was reduced or payment allocated exceeds invoice amount by ₹{total_alloc - inv_total}."
+                    suggested_action = "Trim excess allocation and restore unallocated balance to payment voucher."
 
-                    finding = cls._get_or_create_finding(
-                        company=company,
-                        category='PAYMENT',
-                        title=title,
-                        defaults={
-                            "severity": "CRITICAL",
-                            "description": f"Invoice #{inv.voucher_number} ({inv.party_ledger.name if inv.party_ledger else 'Unknown'}) total is ₹{inv.total_amount}, but total payments allocated equal ₹{total_alloc} (excess: ₹{total_alloc - inv_total}).",
-                            "evidence": {
-                                "voucher_id": str(inv.id),
-                                "voucher_number": inv.voucher_number,
-                                "party_id": str(inv.party_ledger_id) if inv.party_ledger_id else None,
-                                "party_name": inv.party_ledger.name if inv.party_ledger else "Unknown",
-                                "total_amount": str(inv.total_amount),
-                                "allocated_amount": str(total_alloc),
-                                "excess": str(total_alloc - inv.total_amount),
-                                "cross_party_details": cross_party_details
-                            },
-                            "expected_state": f"Allocations cannot exceed invoice total (₹{inv.total_amount}).",
-                            "actual_state": f"Allocated: ₹{total_alloc}.",
-                            "probable_cause": probable_cause,
-                            "suggested_action": suggested_action,
-                            "confidence": 0.99,
-                            "fix_action": "FIX_OVER_ALLOCATION"
+                finding = cls._get_or_create_finding(
+                    company=company,
+                    category='PAYMENT',
+                    title=title,
+                    defaults={
+                        "severity": "CRITICAL",
+                        "description": f"Invoice #{inv.voucher_number} ({inv.party_ledger.name if inv.party_ledger else 'Unknown'}) total is ₹{inv.total_amount}, but total payments allocated equal ₹{total_alloc} (excess: ₹{total_alloc - inv_total}).",
+                        "evidence": {
+                            "voucher_id": str(inv.id),
+                            "voucher_number": inv.voucher_number,
+                            "party_id": str(inv.party_ledger_id) if inv.party_ledger_id else None,
+                            "party_name": inv.party_ledger.name if inv.party_ledger else "Unknown",
+                            "total_amount": str(inv.total_amount),
+                            "allocated_amount": str(total_alloc),
+                            "excess": str(total_alloc - inv.total_amount),
+                            "cross_party_details": cross_party_details
                         },
-                        existing_findings_map=existing_findings_map
-                    )
-                    findings.append(finding)
+                        "expected_state": f"Allocations cannot exceed invoice total (₹{inv.total_amount}).",
+                        "actual_state": f"Allocated: ₹{total_alloc}.",
+                        "probable_cause": probable_cause,
+                        "suggested_action": suggested_action,
+                        "confidence": 0.99,
+                        "fix_action": "FIX_OVER_ALLOCATION"
+                    },
+                    existing_findings_map=existing_findings_map
+                )
+                findings.append(finding)
 
-        # Batch resolve only if standalone and stale findings exist
+        # Batch resolve only if standalone
         if existing_findings_map is None:
-            stale = AccountingFinding.objects.filter(
+            AccountingFinding.objects.filter(
                 company=company,
                 category='PAYMENT',
                 title__endswith='is over-allocated',
                 is_resolved=False
-            ).exclude(title__in=active_overalloc_titles)
-            if stale.exists():
-                stale.update(
-                    is_resolved=True,
-                    resolved_at=timezone.now()
-                )
+            ).exclude(title__in=active_overalloc_titles).update(
+                is_resolved=True,
+                resolved_at=timezone.now()
+            )
 
         # Check for failed or unresolved payment allocation tasks
         from apps.accounting.models import PaymentAllocationTask
@@ -503,52 +542,75 @@ class AccountingIntegrityEngine:
     def check_wrong_party(cls, company: Company, existing_findings_map: Optional[Dict[str, Any]] = None) -> List[AccountingFinding]:
         """4. Check: Detects invoices/payments likely assigned to the wrong party."""
         findings = []
-        recent_vouchers = list(Voucher.objects.filter(
-            company=company,
-            voucher_type__in=['SALES', 'PURCHASE'],
-            status='POSTED'
-        ).select_related('party_ledger').defer('attachment_data', 'attachment_mime')[:50])
+        recent_vouchers = list(
+            Voucher.objects.filter(
+                company=company,
+                voucher_type__in=['SALES', 'PURCHASE'],
+                status='POSTED'
+            )
+            .select_related('party_ledger')
+            .only(
+                'id', 'voucher_number', 'external_invoice_number', 'total_amount',
+                'party_ledger_id', 'party_ledger__id', 'party_ledger__name'
+            )
+            .order_by('-voucher_date', '-created_at', 'id')[:50]
+        )
+
+        ext_nums = {v.external_invoice_number for v in recent_vouchers if v.party_ledger_id and v.external_invoice_number}
+        if not ext_nums:
+            return findings
+
+        ext_matches_map: Dict[Any, List[Voucher]] = {}
+        for ov in (
+            Voucher.objects.filter(
+                company=company,
+                external_invoice_number__in=ext_nums,
+                status='POSTED',
+                party_ledger__isnull=False,
+            )
+            .select_related('party_ledger')
+            .only(
+                'id', 'voucher_number', 'external_invoice_number', 'total_amount',
+                'party_ledger_id', 'party_ledger__id', 'party_ledger__name'
+            )
+        ):
+            ext_matches_map.setdefault((ov.external_invoice_number, ov.total_amount), []).append(ov)
 
         for v in recent_vouchers:
-            if not v.party_ledger:
+            if not v.party_ledger or not v.external_invoice_number:
                 continue
 
-            # Look for other parties with identical external_invoice_number or matching pending bill
-            if v.external_invoice_number:
-                other_parties_with_same_bill = Voucher.objects.filter(
+            other_parties_with_same_bill = [
+                ov for ov in ext_matches_map.get((v.external_invoice_number, v.total_amount), [])
+                if ov.party_ledger_id != v.party_ledger_id
+            ]
+            for other_v in other_parties_with_same_bill:
+                finding = cls._get_or_create_finding(
                     company=company,
-                    external_invoice_number=v.external_invoice_number,
-                    status='POSTED'
-                ).exclude(party_ledger=v.party_ledger).select_related('party_ledger').defer('attachment_data', 'attachment_mime')
-
-                for other_v in other_parties_with_same_bill:
-                    if other_v.party_ledger and other_v.total_amount == v.total_amount:
-                        finding = cls._get_or_create_finding(
-                            company=company,
-                            category='WRONG_PARTY',
-                            title=f"Possible wrong party on invoice #{v.voucher_number}",
-                            defaults={
-                                "severity": "WARNING",
-                                "description": f"Invoice #{v.voucher_number} for ₹{v.total_amount} is currently under {v.party_ledger.name}. However, supplier bill #{v.external_invoice_number} for ₹{other_v.total_amount} was also found under {other_v.party_ledger.name}.",
-                                "evidence": {
-                                    "voucher_id": str(v.id),
-                                    "voucher_number": v.voucher_number,
-                                    "current_party_id": str(v.party_ledger.id),
-                                    "current_party_name": v.party_ledger.name,
-                                    "suggested_party_id": str(other_v.party_ledger.id),
-                                    "suggested_party_name": other_v.party_ledger.name,
-                                    "amount": str(v.total_amount)
-                                },
-                                "expected_state": f"Invoice should belong to {other_v.party_ledger.name}.",
-                                "actual_state": f"Assigned to {v.party_ledger.name}.",
-                                "probable_cause": "Clerical mistake during bill entry.",
-                                "suggested_action": f"Move invoice #{v.voucher_number} from {v.party_ledger.name} to {other_v.party_ledger.name}.",
-                                "confidence": 0.94,
-                                "fix_action": "MOVE_PARTY"
-                            },
-                            existing_findings_map=existing_findings_map
-                        )
-                        findings.append(finding)
+                    category='WRONG_PARTY',
+                    title=f"Possible wrong party on invoice #{v.voucher_number}",
+                    defaults={
+                        "severity": "WARNING",
+                        "description": f"Invoice #{v.voucher_number} for ₹{v.total_amount} is currently under {v.party_ledger.name}. However, supplier bill #{v.external_invoice_number} for ₹{other_v.total_amount} was also found under {other_v.party_ledger.name}.",
+                        "evidence": {
+                            "voucher_id": str(v.id),
+                            "voucher_number": v.voucher_number,
+                            "current_party_id": str(v.party_ledger.id),
+                            "current_party_name": v.party_ledger.name,
+                            "suggested_party_id": str(other_v.party_ledger.id),
+                            "suggested_party_name": other_v.party_ledger.name,
+                            "amount": str(v.total_amount)
+                        },
+                        "expected_state": f"Invoice should belong to {other_v.party_ledger.name}.",
+                        "actual_state": f"Assigned to {v.party_ledger.name}.",
+                        "probable_cause": "Clerical mistake during bill entry.",
+                        "suggested_action": f"Move invoice #{v.voucher_number} from {v.party_ledger.name} to {other_v.party_ledger.name}.",
+                        "confidence": 0.94,
+                        "fix_action": "MOVE_PARTY"
+                    },
+                    existing_findings_map=existing_findings_map
+                )
+                findings.append(finding)
 
         return findings
 
@@ -626,7 +688,9 @@ class AccountingIntegrityEngine:
             company=company,
             voucher_type__in=['SALES', 'PURCHASE'],
             status='POSTED'
-        ).select_related('party_ledger').prefetch_related('items').defer('attachment_data', 'attachment_mime')[:50]
+        ).select_related('party_ledger').prefetch_related('items').only(
+            'id', 'voucher_number', 'buyer_state_code', 'party_ledger_id', 'party_ledger__state_code'
+        ).order_by('-voucher_date', '-created_at', 'id')[:50]
 
         for v in recent_vouchers:
             buyer_state = (v.buyer_state_code or (v.party_ledger.state_code if v.party_ledger else "") or "").strip()
@@ -1065,11 +1129,20 @@ class AccountingIntegrityEngine:
         - Flags vendors with TDS deducted who have missing or invalid PANs (Section 206AA penal rate risk).
         """
         findings = []
-        tds_vouchers = list(Voucher.objects.filter(
-            company=company,
-            tds_amount__gt=Decimal('0.00'),
-            status='POSTED'
-        ).select_related('party_ledger')[:50])
+        tds_vouchers = list(
+            Voucher.objects.filter(
+                company=company,
+                tds_amount__gt=Decimal('0.00'),
+                status='POSTED'
+            )
+            .select_related('party_ledger')
+            .only(
+                'id', 'voucher_number', 'tds_amount', 'tds_section',
+                'party_ledger_id', 'party_ledger__id', 'party_ledger__name',
+                'party_ledger__pan', 'party_ledger__gstin'
+            )
+            .order_by('-voucher_date', '-created_at', 'id')[:50]
+        )
 
         from apps.accounting.services.tds_service import TDSService
         for v in tds_vouchers:

@@ -383,3 +383,61 @@ class NeonTransferContainmentTests(APITestCase):
             self.assertNotIn("attachment_data", sql_lower)
             self.assertNotIn("signature_data", sql_lower)
 
+    def test_health_and_deduplication_bounded_with_many_duplicate_clusters(self):
+        """
+        Regression test: Even with 20+ duplicate voucher clusters, repeated invoice amounts,
+        duplicate bank statement rows, and unresolved bank feed entries, run_all_checks must stay
+        strictly bounded in query count (O(1) batch queries, no 5*N per-cluster round-trips).
+        """
+        from apps.accounting.models import BankTransaction
+
+        # Create 20 exact-date and near-date duplicate receipt pairs across 20 parties
+        for i, party in enumerate(self.parties):
+            amt = Decimal("1250.00") + Decimal(i * 10)
+            Voucher.objects.create(
+                company=self.company,
+                financial_year=self.fy,
+                created_by=self.user,
+                party_ledger=party,
+                voucher_type="RECEIPT",
+                voucher_number=f"DUP-A-{i+1:03d}",
+                voucher_date=datetime.date(2026, 6, 1),
+                status="POSTED",
+                total_amount=amt,
+                external_invoice_number=f"EXT-{i+1}",
+            )
+            Voucher.objects.create(
+                company=self.company,
+                financial_year=self.fy,
+                created_by=self.user,
+                party_ledger=party,
+                voucher_type="RECEIPT",
+                voucher_number=f"DUP-B-{i+1:03d}",
+                voucher_date=datetime.date(2026, 6, 1),
+                status="POSTED",
+                total_amount=amt,
+            )
+            BankTransaction.objects.create(
+                company=self.company,
+                bank_ledger=self.bank_ledger,
+                transaction_date=datetime.date(2026, 6, 2),
+                description=f"UPI FROM {party.name}",
+                normalized_narration=f"UPI FROM {party.name.upper()}",
+                credit_amount=amt,
+                debit_amount=Decimal("0.00"),
+                status="UNRESOLVED",
+            )
+
+        with CaptureQueriesContext(connection) as ctx:
+            report = AccountingIntegrityEngine.run_all_checks(self.company)
+
+        self.assertIn("health_score", report)
+        self.assertGreaterEqual(len(report["findings"]), 20)
+        # Previously 20 clusters * 5 + 20 unresolved * 2 + 20 creations > 180 queries; now strictly bounded <= 45
+        self.assertLessEqual(
+            len(ctx.captured_queries),
+            45,
+            f"Expected bounded SQL queries <= 45, got {len(ctx.captured_queries)}"
+        )
+
+

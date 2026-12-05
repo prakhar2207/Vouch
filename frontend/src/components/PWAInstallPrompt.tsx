@@ -8,15 +8,30 @@ export default function PWAInstallPrompt() {
   const [isVisible, setIsVisible] = useState(false);
 
   useEffect(() => {
-    // Check 7-day dismissal window
-    try {
-      const dismissedUntil = localStorage.getItem("pwa_install_dismissed_until");
-      if (dismissedUntil && Number(dismissedUntil) > Date.now()) {
-        return;
+    if (typeof window === "undefined") return;
+
+    const isAlreadyStandalone = () =>
+      window.matchMedia?.("(display-mode: standalone)").matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+
+    const isDismissed = () => {
+      try {
+        const dismissedUntil = localStorage.getItem("pwa_install_dismissed_until");
+        return Boolean(dismissedUntil && Number(dismissedUntil) > Date.now());
+      } catch {
+        return false;
       }
-    } catch {}
+    };
+
+    if (isAlreadyStandalone() || isDismissed()) {
+      return;
+    }
 
     const handleBeforeInstallPrompt = (e: Event) => {
+      // Do not intercept or suppress the browser prompt if already standalone or recently dismissed
+      if (isAlreadyStandalone() || isDismissed()) {
+        return;
+      }
       e.preventDefault();
       setDeferredPrompt(e);
       setIsVisible(true);
@@ -25,7 +40,6 @@ export default function PWAInstallPrompt() {
     const handleAppInstalled = () => {
       setIsVisible(false);
       setDeferredPrompt(null);
-      // Mark as permanently or long-term installed
       try {
         localStorage.setItem(
           "pwa_install_dismissed_until",
@@ -45,9 +59,19 @@ export default function PWAInstallPrompt() {
 
   const handleInstallClick = async () => {
     if (!deferredPrompt) return;
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === "accepted") {
+    try {
+      await deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      const cooldownDays = outcome === "accepted" ? 30 : 7;
+      try {
+        localStorage.setItem(
+          "pwa_install_dismissed_until",
+          String(Date.now() + cooldownDays * 24 * 60 * 60 * 1000)
+        );
+      } catch {}
+    } catch {
+      // BeforeInstallPromptEvent can only be used once; reset cleanly if already consumed
+    } finally {
       setIsVisible(false);
       setDeferredPrompt(null);
     }

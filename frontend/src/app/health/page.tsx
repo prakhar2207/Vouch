@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api, API_BASE_URL } from "@/utils/api";
@@ -126,6 +126,7 @@ export default function HealthPage() {
   const [previewData, setPreviewData] = useState<FixPreviewData | null>(null);
   const [loadingPreview, setLoadingPreview] = useState<boolean>(false);
   const [executingFix, setExecutingFix] = useState<boolean>(false);
+  const healthAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!isAuthenticated()) {
@@ -133,14 +134,10 @@ export default function HealthPage() {
       return;
     }
     initializeData();
+    return () => {
+      healthAbortRef.current?.abort();
+    };
   }, [router, activeCompanyId]);
-
-  useEffect(() => {
-    if (activeCompanyId && activeCompanyId !== companyId) {
-      setCompanyId(activeCompanyId);
-      fetchHealthReport(activeCompanyId);
-    }
-  }, [activeCompanyId]);
 
   const getHeaders = () => {
     return {
@@ -169,6 +166,7 @@ export default function HealthPage() {
       setCompanyId(cid);
       await fetchHealthReport(cid);
     } catch (err: any) {
+      if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") return;
       console.error(err);
       setError(err.response?.data?.error || err.response?.data?.detail || err.message || "Failed to initialize health audit");
     } finally {
@@ -179,20 +177,29 @@ export default function HealthPage() {
   const fetchHealthReport = async (cid?: string) => {
     const targetCid = cid || companyId;
     if (!targetCid) return;
+    healthAbortRef.current?.abort();
+    const controller = new AbortController();
+    healthAbortRef.current = controller;
+
     setRefreshing(true);
     setError(null);
     try {
       const res = await api.get(`/api/v1/accounting/health/?company_id=${targetCid}`, {
         headers: { "X-Company-ID": targetCid },
+        timeout: 60000,
+        signal: controller.signal,
       });
       setReport(res.data);
     } catch (err: any) {
+      if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") return;
       console.error(err);
       const errMsg = err.response?.data?.error || err.response?.data?.detail || err.message || "Could not complete accounting checks.";
       setError(errMsg);
       toast.error("Audit error", errMsg);
     } finally {
-      setRefreshing(false);
+      if (healthAbortRef.current === controller) {
+        setRefreshing(false);
+      }
     }
   };
 
@@ -203,6 +210,7 @@ export default function HealthPage() {
     try {
       const res = await api.get(`/api/v1/accounting/health/diagnose-balance/?company_id=${companyId}`, {
         headers: { "X-Company-ID": companyId },
+        timeout: 60000,
       });
       setDiagnosticResult(res.data);
     } catch (err: any) {
@@ -390,6 +398,31 @@ export default function HealthPage() {
           </div>
         </div>
 
+        {/* Error Banner when health audit fails or times out */}
+        {error && (
+          <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertOctagon className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                  Unable to complete accounting health audit
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {error}
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={() => fetchHealthReport()}
+              disabled={refreshing}
+              className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              <span>Retry Audit</span>
+            </button>
+          </div>
+        )}
+
         {/* Clean Executive Overview (2-Card Hero) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           
@@ -409,10 +442,14 @@ export default function HealthPage() {
                 />
                 <circle
                   className={
-                    criticalCount === 0
+                    !report
+                      ? error
+                        ? "text-rose-500/40"
+                        : "text-muted/40"
+                      : criticalCount === 0
                       ? warningCount === 0
                         ? "text-emerald-500"
-                        : (report?.core_integrity_score ?? 100) === 100
+                        : (report.core_integrity_score ?? 100) === 100
                         ? "text-blue-500"
                         : "text-amber-500"
                       : "text-rose-500"
@@ -429,7 +466,7 @@ export default function HealthPage() {
               </svg>
               <div className="absolute flex flex-col items-center justify-center">
                 <span className="text-lg sm:text-xl font-black font-mono tracking-tight text-foreground">
-                  {report?.health_score ?? 0}%
+                  {report ? `${report.health_score}%` : "--"}
                 </span>
                 <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wider">Health</span>
               </div>
@@ -440,22 +477,30 @@ export default function HealthPage() {
               <div className="flex items-center justify-between gap-2">
                 <span
                   className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider border ${
-                    criticalCount === 0
-                      ? (report?.core_integrity_score ?? 100) === 100
+                    !report
+                      ? error
+                        ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25"
+                        : "bg-muted text-muted-foreground border-border/60"
+                      : criticalCount === 0
+                      ? (report.core_integrity_score ?? 100) === 100
                         ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25"
                         : "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/25"
                       : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25"
                   }`}
                 >
-                  {criticalCount === 0
-                    ? (report?.core_integrity_score ?? 100) === 100
+                  {!report
+                    ? error
+                      ? "Audit Incomplete"
+                      : "Running Audit..."
+                    : criticalCount === 0
+                    ? (report.core_integrity_score ?? 100) === 100
                       ? "Core Books Balanced"
                       : "Needs Review"
                     : "Action Required"}
                 </span>
 
                 <span className="text-[10px] text-muted-foreground/80 font-mono">
-                  {report?.timestamp ? new Date(report.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "Just now"}
+                  {report?.timestamp ? new Date(report.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "--:--"}
                 </span>
               </div>
 
@@ -469,13 +514,13 @@ export default function HealthPage() {
                       <span>Core Ledger Integrity</span>
                     </span>
                     <span className="font-bold font-mono text-emerald-600 dark:text-emerald-400">
-                      {report?.core_integrity_score ?? 100}%
+                      {report ? `${report.core_integrity_score ?? 100}%` : "--"}
                     </span>
                   </div>
                   <div className="w-full bg-muted/50 rounded-full h-1.5 overflow-hidden">
                     <div
                       className="bg-emerald-500 h-1.5 rounded-full transition-all duration-500"
-                      style={{ width: `${report?.core_integrity_score ?? 100}%` }}
+                      style={{ width: `${report ? (report.core_integrity_score ?? 100) : 0}%` }}
                     />
                   </div>
                   <div className="text-[10px] text-muted-foreground">
@@ -491,13 +536,13 @@ export default function HealthPage() {
                       <span>Reconciliation Pipeline</span>
                     </span>
                     <span className="font-bold font-mono text-cyan-600 dark:text-cyan-400">
-                      {report?.reconciliation_score ?? 100}%
+                      {report ? `${report.reconciliation_score ?? 100}%` : "--"}
                     </span>
                   </div>
                   <div className="w-full bg-muted/50 rounded-full h-1.5 overflow-hidden">
                     <div
                       className="bg-cyan-500 h-1.5 rounded-full transition-all duration-500"
-                      style={{ width: `${report?.reconciliation_score ?? 100}%` }}
+                      style={{ width: `${report ? (report.reconciliation_score ?? 100) : 0}%` }}
                     />
                   </div>
                   <div className="text-[10px] text-muted-foreground">
@@ -925,6 +970,28 @@ export default function HealthPage() {
             <div className="flex flex-col items-center justify-center p-16 space-y-2">
               <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin"></div>
               <p className="text-xs text-muted-foreground">Running integrity audit...</p>
+            </div>
+          ) : !report && error ? (
+            <div className="bg-card border border-rose-500/30 rounded-2xl p-10 text-center space-y-3 shadow-2xs">
+              <div className="w-10 h-10 rounded-full bg-rose-500/10 text-rose-500 flex items-center justify-center mx-auto">
+                <AlertOctagon className="w-5 h-5" />
+              </div>
+              <h3 className="text-sm font-bold text-foreground">
+                Health Report Unavailable
+              </h3>
+              <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                {error}
+              </p>
+              <div>
+                <button
+                  onClick={() => fetchHealthReport()}
+                  disabled={refreshing}
+                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                  <span>Retry Audit</span>
+                </button>
+              </div>
             </div>
           ) : filteredFindings.length === 0 ? (
             <div className="bg-card border border-border/40 rounded-2xl p-10 text-center space-y-2.5 shadow-2xs">

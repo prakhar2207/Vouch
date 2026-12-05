@@ -10,7 +10,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from apps.companies.models import Company
 from apps.ledgers.models import Ledger
-from apps.accounting.models import Voucher, LedgerEntry, PaymentAllocation, BankTransaction, AccountingFinding
+from apps.accounting.models import Voucher, VoucherItem, LedgerEntry, PaymentAllocation, BankTransaction, AccountingFinding
 from apps.inventory.models import Product, InventoryEntry
 from apps.accounting.services.effective_voucher_service import EffectiveVoucherService
 from apps.accounts.permissions import user_has_company_roles
@@ -402,6 +402,13 @@ class TransactionDeduplicationEngine:
             "days_difference": abs((best_cand.voucher_date - tx_date).days)
         }
 
+    @staticmethod
+    def _chunked(seq, size: int = 500):
+        """Yields fixed-size chunks to keep SQL IN clauses bounded across SQLite and PostgreSQL."""
+        items = list(seq)
+        for i in range(0, len(items), size):
+            yield items[i:i + size]
+
     @classmethod
     def scan_duplicate_vouchers(cls, company: Company) -> List[Dict[str, Any]]:
         """
@@ -414,17 +421,20 @@ class TransactionDeduplicationEngine:
         findings_data = []
         flagged_voucher_ids = set()
 
-        # Cache bank transactions matched to vouchers for fast collision detection
+        # Cache bank transactions matched to vouchers for fast collision detection (lightweight projection)
         bank_tx_matched_map = {
             bt.matched_voucher_id: bt
             for bt in BankTransaction.objects.filter(
                 company=company,
                 matched_voucher_id__isnull=False
-            ).select_related('bank_ledger')
+            ).select_related('bank_ledger').only(
+                'id', 'matched_voucher_id', 'description',
+                'bank_ledger_id', 'bank_ledger__id', 'bank_ledger__name'
+            )
         }
 
-        # 1. Exact-date duplicate clusters:
-        duplicate_groups = (
+        # 1 & 2 Grouped Aggregates (2 SQL queries instead of 5*N N+1 queries per cluster)
+        duplicate_groups = list(
             Voucher.objects.filter(
                 company=company,
                 status='POSTED',
@@ -435,50 +445,119 @@ class TransactionDeduplicationEngine:
             .filter(count__gt=1)
         )
 
-        for group in duplicate_groups:
-            party = Ledger.objects.filter(id=group['party_ledger']).first()
-            if not party:
-                continue
+        near_groups = list(
+            Voucher.objects.filter(
+                company=company,
+                status='POSTED',
+                party_ledger__isnull=False
+            )
+            .values('voucher_type', 'party_ledger', 'total_amount')
+            .annotate(count=Count('id'))
+            .filter(count__gt=1)
+        )
 
-            vouchers = list(
+        combined_triple_keys = {
+            (g['voucher_type'], g['party_ledger'], g['total_amount'])
+            for g in duplicate_groups
+        } | {
+            (ng['voucher_type'], ng['party_ledger'], ng['total_amount'])
+            for ng in near_groups
+        }
+
+        exact_buckets: Dict[Any, List[Voucher]] = {}
+        near_buckets: Dict[Any, List[Voucher]] = {}
+        alloc_made_ids: set = set()
+        alloc_recv_ids: set = set()
+        item_voucher_ids: set = set()
+
+        if combined_triple_keys:
+            v_types = {vt for vt, _, _ in combined_triple_keys}
+            party_ids = {pl for _, pl, _ in combined_triple_keys}
+            amounts = {amt for _, _, amt in combined_triple_keys}
+
+            cand_qs = (
                 Voucher.objects.filter(
                     company=company,
-                    voucher_type=group['voucher_type'],
-                    party_ledger=party,
-                    total_amount=group['total_amount'],
-                    voucher_date=group['voucher_date'],
-                    status='POSTED'
+                    status='POSTED',
+                    party_ledger__isnull=False,
+                    voucher_type__in=v_types,
                 )
-                .order_by('created_at')
-                .prefetch_related('allocations_made', 'allocations_received', 'items')
-                .defer('attachment_data', 'attachment_mime')
+                .select_related('party_ledger')
+                .only(
+                    'id', 'voucher_type', 'voucher_number', 'voucher_date', 'total_amount',
+                    'status', 'created_at', 'reference_number', 'external_invoice_number',
+                    'party_ledger_id', 'party_ledger__id', 'party_ledger__name',
+                )
+                .order_by('voucher_date', 'created_at')
             )
+            if len(party_ids) <= 400 and len(amounts) <= 400:
+                cand_qs = cand_qs.filter(party_ledger_id__in=party_ids, total_amount__in=amounts)
 
+            exact_key_set = {
+                (g['voucher_type'], g['party_ledger'], g['total_amount'], g['voucher_date'])
+                for g in duplicate_groups
+            }
+            near_key_set = {
+                (ng['voucher_type'], ng['party_ledger'], ng['total_amount'])
+                for ng in near_groups
+            }
+
+            candidate_ids = []
+            for v in cand_qs:
+                tkey = (v.voucher_type, v.party_ledger_id, v.total_amount)
+                if tkey not in combined_triple_keys:
+                    continue
+                candidate_ids.append(v.id)
+                ekey = (v.voucher_type, v.party_ledger_id, v.total_amount, v.voucher_date)
+                if ekey in exact_key_set:
+                    exact_buckets.setdefault(ekey, []).append(v)
+                if tkey in near_key_set:
+                    near_buckets.setdefault(tkey, []).append(v)
+
+            if candidate_ids:
+                for chunk in cls._chunked(candidate_ids):
+                    alloc_made_ids.update(
+                        PaymentAllocation.objects.filter(
+                            company=company, payment_voucher_id__in=chunk
+                        ).order_by().values_list('payment_voucher_id', flat=True).distinct()
+                    )
+                    alloc_recv_ids.update(
+                        PaymentAllocation.objects.filter(
+                            company=company, invoice_voucher_id__in=chunk
+                        ).order_by().values_list('invoice_voucher_id', flat=True).distinct()
+                    )
+                    item_voucher_ids.update(
+                        VoucherItem.objects.filter(
+                            voucher_id__in=chunk
+                        ).order_by().values_list('voucher_id', flat=True).distinct()
+                    )
+
+        def rank_voucher_primary(v: Voucher):
+            score = 0
+            if v.status != 'POSTED':
+                score -= 1000
+            if v.id in alloc_made_ids:
+                score += 20
+            if v.id in alloc_recv_ids:
+                score += 20
+            if v.id in item_voucher_ids:
+                score += 10
+            if v.id in bank_tx_matched_map:
+                score += 5
+            # Earliest creation date preferred if scores tie
+            return (score, -v.created_at.timestamp())
+
+        for group in duplicate_groups:
+            ekey = (group['voucher_type'], group['party_ledger'], group['total_amount'], group['voucher_date'])
+            vouchers = sorted(exact_buckets.get(ekey, []), key=lambda v: v.created_at)
             if len(vouchers) < 2:
                 continue
 
-            # Identify Primary vs Duplicate(s):
-            # Prioritize:
-            # 1. The voucher that has payment allocations
-            # 2. If one has bank transaction matched and one has invoice allocation:
-            #    the manual one with invoice allocation is primary, and bank tx should link to it!
-            # 3. Otherwise, the earliest created voucher is primary.
-            def rank_primary(v: Voucher):
-                score = 0
-                if v.status != 'POSTED':
-                    score -= 1000
-                if bool(v.allocations_made.all()):
-                    score += 20
-                if bool(v.allocations_received.all()):
-                    score += 20
-                if bool(v.items.all()):
-                    score += 10
-                if v.id in bank_tx_matched_map:
-                    score += 5
-                # Earliest creation date preferred if scores tie
-                return (score, -v.created_at.timestamp())
+            party = vouchers[0].party_ledger
+            if not party:
+                continue
 
-            sorted_vouchers = sorted(vouchers, key=rank_primary, reverse=True)
+            sorted_vouchers = sorted(vouchers, key=rank_voucher_primary, reverse=True)
             primary_v = sorted_vouchers[0]
             duplicate_vs = sorted_vouchers[1:]
 
@@ -568,38 +647,15 @@ class TransactionDeduplicationEngine:
                     "fix_action": fix_action
                 })
 
-        # 2. Near-date duplicate detection (1 to 3 days apart for same party & amount):
-        # Catches bank statement clearing latency collisions & manual cross-day double entries
-        near_groups = (
-            Voucher.objects.filter(
-                company=company,
-                status='POSTED',
-                party_ledger__isnull=False
-            )
-            .values('voucher_type', 'party_ledger', 'total_amount')
-            .annotate(count=Count('id'))
-            .filter(count__gt=1)
-        )
-
+        # 2. Near-date duplicate detection (1 to 3 days apart for same party & amount)
         for ng in near_groups:
-            party = Ledger.objects.filter(id=ng['party_ledger']).first()
-            if not party:
+            tkey = (ng['voucher_type'], ng['party_ledger'], ng['total_amount'])
+            v_list = near_buckets.get(tkey, [])
+            if len(v_list) < 2:
                 continue
 
-            v_list = list(
-                Voucher.objects.filter(
-                    company=company,
-                    voucher_type=ng['voucher_type'],
-                    party_ledger=party,
-                    total_amount=ng['total_amount'],
-                    status='POSTED'
-                )
-                .order_by('voucher_date', 'created_at')
-                .prefetch_related('allocations_made', 'allocations_received', 'items')
-                .defer('attachment_data', 'attachment_mime')
-            )
-
-            if len(v_list) < 2:
+            party = v_list[0].party_ledger
+            if not party:
                 continue
 
             for i in range(len(v_list)):
@@ -641,21 +697,7 @@ class TransactionDeduplicationEngine:
                     if not (ref_digit_match or ref_str_match or ext_str_match or is_bank_collision):
                         continue
 
-                    def rank_primary_near(v: Voucher):
-                        score = 0
-                        if v.status != 'POSTED':
-                            score -= 1000
-                        if bool(v.allocations_made.all()):
-                            score += 20
-                        if bool(v.allocations_received.all()):
-                            score += 20
-                        if bool(v.items.all()):
-                            score += 10
-                        if v.id in bank_tx_matched_map:
-                            score += 5
-                        return (score, -v.created_at.timestamp())
-
-                    primary_v, dup_v = (v1, v2) if rank_primary_near(v1) >= rank_primary_near(v2) else (v2, v1)
+                    primary_v, dup_v = (v1, v2) if rank_voucher_primary(v1) >= rank_voucher_primary(v2) else (v2, v1)
                     if dup_v.id in flagged_voucher_ids:
                         continue
 
@@ -719,8 +761,8 @@ class TransactionDeduplicationEngine:
                         "fix_action": near_fix_action
                     })
 
-        # Check duplicate payment allocations against the same invoice
-        dup_allocs = (
+        # 3. Check duplicate payment allocations against the same invoice (batched)
+        dup_allocs = list(
             PaymentAllocation.objects.filter(
                 company=company,
                 payment_voucher__status='POSTED',
@@ -730,43 +772,56 @@ class TransactionDeduplicationEngine:
             .annotate(count=Count('id'))
             .filter(count__gt=1)
         )
-        for da in dup_allocs:
-            alloc_records = list(
-                PaymentAllocation.objects.filter(
-                    company=company,
-                    payment_voucher__status='POSTED',
-                    invoice_voucher__status='POSTED',
-                    invoice_voucher_id=da['invoice_voucher_id'],
-                    allocated_amount=da['allocated_amount'],
-                    payment_voucher__voucher_date=da['payment_voucher__voucher_date']
-                ).select_related('invoice_voucher', 'payment_voucher')
-            )
-            if len(alloc_records) >= 2:
-                inv = alloc_records[0].invoice_voucher
-                pmt_nums = [a.payment_voucher.voucher_number for a in alloc_records]
-                findings_data.append({
-                    "type": "DUPLICATE_INVOICE_PAYMENT",
-                    "category": "DUPLICATE",
-                    "severity": "CRITICAL",
-                    "title": f"Duplicate payment allocated against Invoice #{inv.voucher_number}",
-                    "description": (
-                        f"Invoice #{inv.voucher_number} has {len(alloc_records)} identical payment allocations "
-                        f"of ₹{da['allocated_amount']} on {da['payment_voucher__voucher_date']} ({', '.join(pmt_nums)})."
-                    ),
-                    "evidence": {
-                        "invoice_id": str(inv.id),
-                        "invoice_number": inv.voucher_number,
-                        "amount": str(da['allocated_amount']),
-                        "voucher_numbers": pmt_nums,
-                        "party_id": str(inv.party_ledger_id) if inv.party_ledger_id else None
-                    },
-                    "expected_state": f"Single payment allocation of ₹{da['allocated_amount']}.",
-                    "actual_state": f"{len(alloc_records)} identical payments allocated.",
-                    "probable_cause": "Double-entry payment or duplicate bank feed allocation.",
-                    "suggested_action": "Re-run automated FIFO allocation or void duplicate payment voucher.",
-                    "confidence": 0.95,
-                    "fix_action": "RECONCILE_FIFO"
-                })
+        if dup_allocs:
+            inv_ids = list({da['invoice_voucher_id'] for da in dup_allocs})
+            alloc_buckets: Dict[Any, List[PaymentAllocation]] = {}
+            for chunk in cls._chunked(inv_ids):
+                for a in (
+                    PaymentAllocation.objects.filter(
+                        company=company,
+                        payment_voucher__status='POSTED',
+                        invoice_voucher__status='POSTED',
+                        invoice_voucher_id__in=chunk,
+                    )
+                    .select_related('invoice_voucher', 'payment_voucher')
+                    .only(
+                        'id', 'invoice_voucher_id', 'payment_voucher_id', 'allocated_amount',
+                        'invoice_voucher__id', 'invoice_voucher__voucher_number', 'invoice_voucher__party_ledger_id',
+                        'payment_voucher__id', 'payment_voucher__voucher_number', 'payment_voucher__voucher_date',
+                    )
+                ):
+                    akey = (a.invoice_voucher_id, a.allocated_amount, a.payment_voucher.voucher_date)
+                    alloc_buckets.setdefault(akey, []).append(a)
+
+            for da in dup_allocs:
+                akey = (da['invoice_voucher_id'], da['allocated_amount'], da['payment_voucher__voucher_date'])
+                alloc_records = alloc_buckets.get(akey, [])
+                if len(alloc_records) >= 2:
+                    inv = alloc_records[0].invoice_voucher
+                    pmt_nums = [a.payment_voucher.voucher_number for a in alloc_records]
+                    findings_data.append({
+                        "type": "DUPLICATE_INVOICE_PAYMENT",
+                        "category": "DUPLICATE",
+                        "severity": "CRITICAL",
+                        "title": f"Duplicate payment allocated against Invoice #{inv.voucher_number}",
+                        "description": (
+                            f"Invoice #{inv.voucher_number} has {len(alloc_records)} identical payment allocations "
+                            f"of ₹{da['allocated_amount']} on {da['payment_voucher__voucher_date']} ({', '.join(pmt_nums)})."
+                        ),
+                        "evidence": {
+                            "invoice_id": str(inv.id),
+                            "invoice_number": inv.voucher_number,
+                            "amount": str(da['allocated_amount']),
+                            "voucher_numbers": pmt_nums,
+                            "party_id": str(inv.party_ledger_id) if inv.party_ledger_id else None
+                        },
+                        "expected_state": f"Single payment allocation of ₹{da['allocated_amount']}.",
+                        "actual_state": f"{len(alloc_records)} identical payments allocated.",
+                        "probable_cause": "Double-entry payment or duplicate bank feed allocation.",
+                        "suggested_action": "Re-run automated FIFO allocation or void duplicate payment voucher.",
+                        "confidence": 0.95,
+                        "fix_action": "RECONCILE_FIFO"
+                    })
 
         return findings_data
 
@@ -779,8 +834,8 @@ class TransactionDeduplicationEngine:
         """
         findings_data = []
 
-        # 1. Statement lines imported multiple times
-        dup_bank = (
+        # 1. Statement lines imported multiple times (batched fetch)
+        dup_bank = list(
             BankTransaction.objects.filter(company=company)
             .exclude(status='EXCLUDED')
             .exclude(is_excluded=True)
@@ -789,89 +844,176 @@ class TransactionDeduplicationEngine:
             .filter(count__gt=1)
         )
 
-        for db in dup_bank:
-            txs = list(
+        if dup_bank:
+            b_ledger_ids = {db['bank_ledger_id'] for db in dup_bank}
+            tx_dates = {db['transaction_date'] for db in dup_bank}
+            dup_bank_keys = {
+                (db['bank_ledger_id'], db['transaction_date'], db['debit_amount'], db['credit_amount'], db['reference_number'])
+                for db in dup_bank
+            }
+            bank_buckets: Dict[Any, List[BankTransaction]] = {}
+            for bt in (
                 BankTransaction.objects.filter(
                     company=company,
-                    bank_ledger_id=db['bank_ledger_id'],
-                    transaction_date=db['transaction_date'],
-                    debit_amount=db['debit_amount'],
-                    credit_amount=db['credit_amount'],
-                    reference_number=db['reference_number']
+                    bank_ledger_id__in=b_ledger_ids,
+                    transaction_date__in=tx_dates,
                 )
                 .exclude(status='EXCLUDED')
                 .exclude(is_excluded=True)
                 .select_related('bank_ledger')
+                .only(
+                    'id', 'bank_ledger_id', 'transaction_date', 'debit_amount', 'credit_amount',
+                    'reference_number', 'status', 'created_at', 'bank_ledger__id', 'bank_ledger__name'
+                )
                 .order_by('created_at')
-            )
-            if len(txs) < 2:
-                continue
+            ):
+                bkey = (bt.bank_ledger_id, bt.transaction_date, bt.debit_amount, bt.credit_amount, bt.reference_number)
+                if bkey in dup_bank_keys:
+                    bank_buckets.setdefault(bkey, []).append(bt)
 
-            primary_tx = txs[0]
-            duplicate_txs = txs[1:]
-            amt = db['credit_amount'] if db['credit_amount'] > Decimal('0.00') else db['debit_amount']
+            for db in dup_bank:
+                bkey = (db['bank_ledger_id'], db['transaction_date'], db['debit_amount'], db['credit_amount'], db['reference_number'])
+                txs = bank_buckets.get(bkey, [])
+                if len(txs) < 2:
+                    continue
 
-            for dup_tx in duplicate_txs:
-                findings_data.append({
-                    "type": "DUPLICATE_BANK_TRANSACTION",
-                    "category": "DUPLICATE_BANK",
-                    "severity": "WARNING",
-                    "title": f"Duplicate Bank Statement Entry: ₹{amt} on {db['transaction_date']}",
-                    "description": (
-                        f"Bank statement entry for ₹{amt} on {db['transaction_date']} ({primary_tx.bank_ledger.name}) "
-                        f"was imported {len(txs)} times. Keep statement record {primary_tx.id} and delete duplicate from banking."
-                    ),
-                    "evidence": {
-                        "duplicate_bank_tx_id": str(dup_tx.id),
-                        "primary_bank_tx_id": str(primary_tx.id),
-                        "bank_ledger_name": primary_tx.bank_ledger.name,
-                        "amount": str(amt),
-                        "date": str(db['transaction_date']),
-                        "reference_number": db['reference_number'],
-                        "duplicate_status": dup_tx.status
-                    },
-                    "expected_state": f"Single statement transaction line for ₹{amt}.",
-                    "actual_state": f"{len(txs)} identical statement entries found.",
-                    "probable_cause": "Statement CSV/Excel file was uploaded more than once.",
-                    "suggested_action": "Permanently delete the duplicate bank transaction entry and remove from banking.",
-                    "confidence": 0.96,
-                    "fix_action": "EXCLUDE_DUPLICATE_BANK"
-                })
+                primary_tx = txs[0]
+                duplicate_txs = txs[1:]
+                amt = db['credit_amount'] if db['credit_amount'] > Decimal('0.00') else db['debit_amount']
 
-        # 2. Unresolved bank transactions matching an existing manual voucher
-        unresolved_txs = BankTransaction.objects.filter(
-            company=company,
-            status='UNRESOLVED'
-        ).select_related('bank_ledger')[:25]
+                for dup_tx in duplicate_txs:
+                    findings_data.append({
+                        "type": "DUPLICATE_BANK_TRANSACTION",
+                        "category": "DUPLICATE_BANK",
+                        "severity": "WARNING",
+                        "title": f"Duplicate Bank Statement Entry: ₹{amt} on {db['transaction_date']}",
+                        "description": (
+                            f"Bank statement entry for ₹{amt} on {db['transaction_date']} ({primary_tx.bank_ledger.name}) "
+                            f"was imported {len(txs)} times. Keep statement record {primary_tx.id} and delete duplicate from banking."
+                        ),
+                        "evidence": {
+                            "duplicate_bank_tx_id": str(dup_tx.id),
+                            "primary_bank_tx_id": str(primary_tx.id),
+                            "bank_ledger_name": primary_tx.bank_ledger.name,
+                            "amount": str(amt),
+                            "date": str(db['transaction_date']),
+                            "reference_number": db['reference_number'],
+                            "duplicate_status": dup_tx.status
+                        },
+                        "expected_state": f"Single statement transaction line for ₹{amt}.",
+                        "actual_state": f"{len(txs)} identical statement entries found.",
+                        "probable_cause": "Statement CSV/Excel file was uploaded more than once.",
+                        "suggested_action": "Permanently delete the duplicate bank transaction entry and remove from banking.",
+                        "confidence": 0.96,
+                        "fix_action": "EXCLUDE_DUPLICATE_BANK"
+                    })
+
+        # 2. Unresolved bank transactions matching an existing manual voucher (batched in 2 queries)
+        unresolved_txs = list(
+            BankTransaction.objects.filter(
+                company=company,
+                status='UNRESOLVED'
+            ).select_related('bank_ledger')[:25]
+        )
+        valid_utxs = []
+        v_types_needed = set()
+        amounts_needed = set()
+        min_date = None
+        max_date = None
         for utx in unresolved_txs:
-            match = cls.detect_existing_voucher_for_bank_tx(utx)
-            if match and match['confidence'] >= 0.90:
-                amt = utx.credit_amount if utx.credit_amount > Decimal('0.00') else utx.debit_amount
-                findings_data.append({
-                    "type": "UNLINKED_BANK_MATCH",
-                    "category": "DUPLICATE_BANK",
-                    "severity": "INFO",
-                    "title": f"Unlinked Bank Feed matches Voucher #{match['voucher_number']}",
-                    "description": (
-                        f"Unresolved bank transaction for ₹{amt} on {utx.transaction_date} matches existing "
-                        f"manual voucher #{match['voucher_number']} ({match['party_name']}). Link them to prevent duplicate entry."
-                    ),
-                    "evidence": {
-                        "bank_tx_id": str(utx.id),
-                        "voucher_id": match['voucher_id'],
-                        "voucher_number": match['voucher_number'],
-                        "party_name": match['party_name'],
-                        "amount": str(amt),
-                        "transaction_date": str(utx.transaction_date),
-                        "voucher_date": match['voucher_date']
-                    },
-                    "expected_state": f"Bank transaction linked to voucher #{match['voucher_number']}.",
-                    "actual_state": "Transaction is unresolved while matching voucher exists in books.",
-                    "probable_cause": "Voucher entered manually before bank statement import.",
-                    "suggested_action": f"Link bank transaction directly to voucher #{match['voucher_number']}.",
-                    "confidence": match['confidence'],
-                    "fix_action": "LINK_BANK_TRANSACTION"
-                })
+            amt = utx.credit_amount if utx.credit_amount > Decimal('0.00') else utx.debit_amount
+            if amt <= Decimal('0.00'):
+                continue
+            v_type = 'RECEIPT' if utx.credit_amount > Decimal('0.00') else 'PAYMENT'
+            start_d = utx.transaction_date - datetime.timedelta(days=3)
+            end_d = utx.transaction_date + datetime.timedelta(days=3)
+            valid_utxs.append((utx, amt, v_type))
+            v_types_needed.add(v_type)
+            amounts_needed.add(amt)
+            min_date = start_d if min_date is None or start_d < min_date else min_date
+            max_date = end_d if max_date is None or end_d > max_date else max_date
+
+        if valid_utxs:
+            cand_vouchers = list(
+                Voucher.objects.filter(
+                    company=company,
+                    voucher_type__in=v_types_needed,
+                    status='POSTED',
+                    total_amount__in=amounts_needed,
+                    voucher_date__gte=min_date,
+                    voucher_date__lte=max_date,
+                )
+                .select_related('party_ledger')
+                .only(
+                    'id', 'voucher_type', 'voucher_number', 'voucher_date', 'total_amount',
+                    'reference_number', 'party_ledger_id', 'party_ledger__id', 'party_ledger__name'
+                )
+            )
+            if cand_vouchers:
+                cand_ids = [c.id for c in cand_vouchers]
+                reconciled_bt_map: Dict[Any, set] = {}
+                for chunk in cls._chunked(cand_ids):
+                    for mv_id, bt_id in (
+                        BankTransaction.objects.filter(
+                            company=company,
+                            status='RECONCILED',
+                            matched_voucher_id__in=chunk,
+                        )
+                        .order_by()
+                        .values_list('matched_voucher_id', 'id')
+                    ):
+                        reconciled_bt_map.setdefault(mv_id, set()).add(bt_id)
+
+                cand_by_key: Dict[Any, List[Voucher]] = {}
+                for c in cand_vouchers:
+                    cand_by_key.setdefault((c.voucher_type, c.total_amount), []).append(c)
+
+                for utx, amt, v_type in valid_utxs:
+                    tx_date = utx.transaction_date
+                    candidates_for_tx = [
+                        c for c in cand_by_key.get((v_type, amt), [])
+                        if abs((c.voucher_date - tx_date).days) <= 3
+                        and not (reconciled_bt_map.get(c.id, set()) - {utx.id})
+                    ]
+                    if not candidates_for_tx:
+                        continue
+
+                    def score_batch_cand(cand: Voucher):
+                        day_diff = abs((cand.voucher_date - tx_date).days)
+                        score = 1.0 - (day_diff * 0.05)
+                        if utx.reference_number and utx.reference_number in (cand.reference_number or ''):
+                            score += 0.10
+                        return score
+
+                    best_cand = max(candidates_for_tx, key=score_batch_cand)
+                    confidence = min(1.0, score_batch_cand(best_cand))
+                    if confidence >= 0.90:
+                        party_name = best_cand.party_ledger.name if best_cand.party_ledger else ""
+                        findings_data.append({
+                            "type": "UNLINKED_BANK_MATCH",
+                            "category": "DUPLICATE_BANK",
+                            "severity": "INFO",
+                            "title": f"Unlinked Bank Feed matches Voucher #{best_cand.voucher_number}",
+                            "description": (
+                                f"Unresolved bank transaction for ₹{amt} on {utx.transaction_date} matches existing "
+                                f"manual voucher #{best_cand.voucher_number} ({party_name}). Link them to prevent duplicate entry."
+                            ),
+                            "evidence": {
+                                "bank_tx_id": str(utx.id),
+                                "voucher_id": str(best_cand.id),
+                                "voucher_number": best_cand.voucher_number,
+                                "party_name": party_name,
+                                "amount": str(amt),
+                                "transaction_date": str(utx.transaction_date),
+                                "voucher_date": str(best_cand.voucher_date)
+                            },
+                            "expected_state": f"Bank transaction linked to voucher #{best_cand.voucher_number}.",
+                            "actual_state": "Transaction is unresolved while matching voucher exists in books.",
+                            "probable_cause": "Voucher entered manually before bank statement import.",
+                            "suggested_action": f"Link bank transaction directly to voucher #{best_cand.voucher_number}.",
+                            "confidence": confidence,
+                            "fix_action": "LINK_BANK_TRANSACTION"
+                        })
 
         return findings_data
 
@@ -884,19 +1026,23 @@ class TransactionDeduplicationEngine:
         """
         findings_data = []
 
-        dup_names = (
+        dup_names = list(
             Product.objects.filter(company=company, is_active=True)
             .values('name', 'brand')
             .annotate(count=Count('id'))
             .filter(count__gt=1)
         )
 
-        for item in dup_names:
-            prods = list(
+        if not dup_names:
+            return findings_data
+
+        names_needed = list({item['name'] for item in dup_names})
+        prod_buckets: Dict[Any, List[Product]] = {}
+        for chunk in cls._chunked(names_needed):
+            for p in (
                 Product.objects.filter(
                     company=company,
-                    name=item['name'],
-                    brand=item['brand'],
+                    name__in=chunk,
                     is_active=True
                 )
                 .select_related('category')
@@ -904,7 +1050,11 @@ class TransactionDeduplicationEngine:
                     movements=Count('entries', distinct=True) + Count('voucher_items', distinct=True)
                 )
                 .order_by('created_at')
-            )
+            ):
+                prod_buckets.setdefault((p.name, p.brand), []).append(p)
+
+        for item in dup_names:
+            prods = prod_buckets.get((item['name'], item['brand']), [])
             if len(prods) < 2:
                 continue
 
@@ -985,7 +1135,7 @@ class TransactionDeduplicationEngine:
         findings_data = []
 
         # Duplicate GSTIN
-        dup_gstin = (
+        dup_gstin = list(
             Ledger.objects.filter(company=company, is_archived=False)
             .exclude(gstin__isnull=True)
             .exclude(gstin__exact="")
@@ -993,11 +1143,20 @@ class TransactionDeduplicationEngine:
             .annotate(count=Count('id'))
             .filter(count__gt=1)
         )
-        for dg in dup_gstin:
-            ledgers = list(
-                Ledger.objects.filter(company=company, gstin=dg['gstin'], is_archived=False)
+        if not dup_gstin:
+            return findings_data
+
+        gstins_needed = [dg['gstin'] for dg in dup_gstin]
+        ledger_buckets: Dict[str, List[Ledger]] = {}
+        for chunk in cls._chunked(gstins_needed):
+            for l in (
+                Ledger.objects.filter(company=company, gstin__in=chunk, is_archived=False)
                 .order_by('created_at')
-            )
+            ):
+                ledger_buckets.setdefault(l.gstin, []).append(l)
+
+        for dg in dup_gstin:
+            ledgers = ledger_buckets.get(dg['gstin'], [])
             if len(ledgers) >= 2:
                 prim_l = ledgers[0]
                 dup_l = ledgers[1]
