@@ -1,30 +1,19 @@
-import React, { Fragment } from "react";
+import React from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import {
   ArrowRight,
-  BarChart3,
-  Building2,
-  Check,
   CheckCircle2,
-  FileCheck,
   HelpCircle,
-  Landmark,
-  Layers,
-  Mail,
   Minus,
-  Package,
-  Receipt,
-  Scale,
   ShieldCheck,
   Sparkles,
-  WifiOff,
   Zap,
 } from "lucide-react";
 import { PublicHeader } from "@/components/public/PublicHeader";
 import { PublicFooter } from "@/components/public/PublicFooter";
 import { NativeCommercialGuard } from "@/components/public/NativeCommercialGuard";
-import { SRILEKH_PUBLIC } from "@/components/public/public-constants";
+import { PricingView } from "@/components/public/PricingView";
 
 export const metadata: Metadata = {
   title: {
@@ -36,130 +25,6 @@ export const metadata: Metadata = {
     canonical: "/pricing",
   },
 };
-
-interface PricingPlan {
-  id: string;
-  name: string;
-  subtitle: string;
-  target: string;
-  priceInr: number;
-  monthlyEquivalent: number;
-  badge?: string;
-  popular?: boolean;
-  features: string[];
-  heroHighlights: string[];
-  ocrQuota: {
-    fast: number;
-    powerful: number;
-  };
-}
-
-const pricingPlans: PricingPlan[] = [
-  {
-    id: "starter",
-    name: "Starter",
-    subtitle: "Essential GST Billing & Khata",
-    target: "Micro-Retail / Dukaan / Solo Traders",
-    priceInr: 599,
-    monthlyEquivalent: 50,
-    features: [
-      "Unlimited Multi-Device Access (Phone, PC, Tablet)",
-      "100% Unlocked B2B Network Inward Auto-Ingestion",
-      "5 Fast Printed Bill & Bank OCR Scans / day",
-      "1 Powerful Handwritten OCR Scan / day",
-      "Full GST Invoicing (B2B / B2C) & POS Thermal Receipts",
-      "Complete Double-Entry Accounting & Customer Khata",
-      "Single-Godown / Shop Inventory & Safety Stock Alerts",
-      "100% Offline-First PWA with Cloud Auto-Sync",
-    ],
-    heroHighlights: [
-      "B2B Network Auto-Bill Ingest",
-      "Daily AI OCR Included",
-      "Multi-Device Sync",
-    ],
-    ocrQuota: { fast: 5, powerful: 1 },
-  },
-  {
-    id: "growth",
-    name: "Growth",
-    subtitle: "Operational Scale & Business Trends",
-    target: "Small Retail & Active Traders",
-    priceInr: 1499,
-    monthlyEquivalent: 125,
-    features: [
-      "Everything in Starter, plus:",
-      "15 Fast Printed Bill & Bank OCR Scans / day",
-      "3 Powerful Handwritten OCR Scans / day",
-      "Sales Timeline & 7-Day Moving Average Trends",
-      "Monthly Trajectory (Revenue, Expense, Margins)",
-      "Manufacturer Brand Contribution Mix",
-      "Multi-Bank & Cash Ledger Tracking",
-      "Detailed Party Aging Reports (0–90+ Days)",
-    ],
-    heroHighlights: [
-      "3x AI OCR Scan Quota",
-      "Business Analytics & Trends",
-      "Party Aging & Khata Insights",
-    ],
-    ocrQuota: { fast: 15, powerful: 3 },
-  },
-  {
-    id: "pro-ai",
-    name: "Pro AI",
-    subtitle: "Automated Recon & Predictive AI",
-    target: "Wholesalers, Stockists & CAs",
-    priceInr: 2599,
-    monthlyEquivalent: 217,
-    badge: "Most Popular — Best Value",
-    popular: true,
-    features: [
-      "Everything in Growth, plus:",
-      "35 Fast Printed Bill & Bank OCR Scans / day",
-      "6 Powerful Handwritten OCR Scans / day",
-      "Automated 4-Pass Bank Statement Reconciliation",
-      "Contra Voucher Auto-Matching",
-      "ITC Shield: GSTR-2B Automated Invoice Reconciliation",
-      "30-Day AI Predictive Sales Forecasting",
-      "RFM Customer Segmentation Matrix",
-      "Multi-Godown Tracking (Up to 3 Warehouses)",
-      "Inter-Godown Stock Transfer Vouchers",
-    ],
-    heroHighlights: [
-      "✨ Auto Bank Statement Recon",
-      "✨ GSTR-2B ITC Shield",
-      "✨ 30-Day Predictive AI Forecast",
-      "✨ Multi-Godown Transfers",
-    ],
-    ocrQuota: { fast: 35, powerful: 6 },
-  },
-  {
-    id: "enterprise",
-    name: "Enterprise",
-    subtitle: "High Volume & Multi-Branch Intelligence",
-    target: "Large Distributors & Multi-Branch",
-    priceInr: 3999,
-    monthlyEquivalent: 333,
-    badge: "Maximum Power",
-    features: [
-      "Everything in Pro AI, plus:",
-      "100 Fast Printed Bill & Bank OCR Scans / day",
-      "20 Powerful Handwritten OCR Scans / day",
-      "Unlimited Godowns & Multi-Branch Stock Matrix",
-      "Customer 80/20 Pareto Matrix Analysis",
-      "Customer Churn Radar (>45 Days Inactive)",
-      "Net Cash Conversion Cycle (DSO, DIO, DPO, CCC)",
-      "Auto-Reconciliation Engine with Custom Matching Rules",
-      "Priority CA & Phone Support with Dedicated Onboarding",
-    ],
-    heroHighlights: [
-      "✨ 100+ Daily AI OCR Scans",
-      "✨ Unlimited Warehouses",
-      "✨ Customer Churn Radar & Pareto",
-      "✨ Priority CA Phone Support",
-    ],
-    ocrQuota: { fast: 100, powerful: 20 },
-  },
-];
 
 const matrixComparisonRows = [
   {
@@ -319,124 +184,10 @@ export default function PricingPage() {
             </div>
           </section>
 
-          {/* B. 4-Tier Pricing Cards Grid */}
+          {/* B. 4-Tier Live Checkout Cards Grid */}
           <section className="py-14 sm:py-20 border-b border-border/60 bg-slate-50/50 dark:bg-card/20">
-            <div className="max-w-7xl mx-auto px-6 space-y-12">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
-                {pricingPlans.map((plan) => {
-                  const isPopular = plan.popular;
-                  const gstAmount = Math.round(plan.priceInr * 0.18);
-                  const totalWithGst = plan.priceInr + gstAmount;
-
-                  return (
-                    <div
-                      key={plan.id}
-                      className={`relative rounded-3xl border flex flex-col justify-between p-6 sm:p-7 transition-all duration-200 ${
-                        isPopular
-                          ? "border-[#162C5B] dark:border-[#E28123] bg-card shadow-xl ring-2 ring-[#162C5B]/20 dark:ring-[#E28123]/30 scale-[1.02]"
-                          : "border-border bg-card/80 hover:border-border/80 hover:shadow-md"
-                      }`}
-                    >
-                      {/* Popular / Best Value Badge */}
-                      {plan.badge && (
-                        <div className="absolute -top-3.5 left-1/2 -translate-x-1/2">
-                          <span
-                            className={`px-3 py-1 rounded-full text-[11px] font-bold tracking-wide uppercase shadow-sm ${
-                              isPopular
-                                ? "bg-[#162C5B] text-white dark:bg-[#E28123] dark:text-slate-950"
-                                : "bg-slate-800 text-white"
-                            }`}
-                          >
-                            {plan.badge}
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="space-y-5">
-                        {/* Plan Header */}
-                        <div className="space-y-1.5">
-                          <h2 className="text-xl font-black text-foreground">{plan.name}</h2>
-                          <p className="text-xs text-muted-foreground min-h-[32px] leading-snug">
-                            {plan.subtitle}
-                          </p>
-                        </div>
-
-                        {/* Price */}
-                        <div className="pt-2 border-t border-border/60">
-                          <div className="flex items-baseline gap-1">
-                            <span className="text-3xl sm:text-4xl font-black text-foreground">
-                              ₹{plan.priceInr.toLocaleString("en-IN")}
-                            </span>
-                            <span className="text-xs text-muted-foreground font-semibold">/ year</span>
-                          </div>
-                          <div className="text-[11px] text-muted-foreground flex items-center justify-between mt-1">
-                            <span>~₹{plan.monthlyEquivalent}/mo</span>
-                            <span className="font-medium text-slate-700 dark:text-slate-300">
-                              +18% GST (₹{totalWithGst})
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Persona Pill */}
-                        <div className="py-1.5 px-3 rounded-xl bg-muted/60 text-[11px] font-medium text-muted-foreground">
-                          Target: <strong className="text-foreground">{plan.target}</strong>
-                        </div>
-
-                        {/* Hero Highlights */}
-                        <div className="space-y-1.5 py-2 border-y border-border/60">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                            Key Highlights:
-                          </span>
-                          <div className="space-y-1">
-                            {plan.heroHighlights.map((hl, i) => (
-                              <div
-                                key={i}
-                                className="text-xs font-semibold text-emerald-800 dark:text-emerald-400 flex items-center gap-1.5"
-                              >
-                                <Check className="w-3.5 h-3.5 shrink-0" />
-                                <span>{hl}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Features List */}
-                        <div className="space-y-2.5 pt-1">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                            Included in this plan:
-                          </span>
-                          <ul className="space-y-2 text-xs text-muted-foreground">
-                            {plan.features.map((feat, i) => (
-                              <li key={i} className="flex items-start gap-2 leading-relaxed">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0 mt-0.5" />
-                                <span className={i === 0 && plan.id !== "starter" ? "font-bold text-foreground" : ""}>
-                                  {feat}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      </div>
-
-                      {/* CTA Button */}
-                      <div className="pt-6 mt-6 border-t border-border/60">
-                        <Link
-                          href="/register"
-                          className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition-all inline-flex items-center justify-center gap-1.5 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                            isPopular
-                              ? "bg-[#162C5B] hover:bg-[#0F1E3D] dark:bg-[#E28123] dark:hover:bg-[#c86815] text-white dark:text-slate-950 shadow-md"
-                              : "bg-primary hover:bg-primary/90 text-primary-foreground"
-                          }`}
-                        >
-                          <span>Get Started</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </Link>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
+            <PricingView embeddedInPricingPage />
+            <div className="max-w-7xl mx-auto px-6 mt-10">
               {/* Payment & Security Notice Banner */}
               <div className="rounded-2xl border border-border bg-card p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
                 <div className="flex items-center gap-3">

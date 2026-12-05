@@ -2,7 +2,8 @@ import json
 import uuid
 from decimal import Decimal
 from datetime import timedelta
-from django.test import TestCase
+from unittest.mock import patch, MagicMock
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -21,9 +22,18 @@ from apps.billing.models import (
 )
 from apps.billing.services.entitlement_service import EntitlementService
 from apps.billing.services.subscription_service import SubscriptionService
-from apps.billing.services.razorpay_service import RazorpayService
+from apps.billing.services.razorpay_service import (
+    RazorpayService,
+    RazorpayAuthError,
+    RazorpayAPIError,
+)
 
 
+@override_settings(
+    RAZORPAY_KEY_ID="rzp_test_unit_test_key",
+    RAZORPAY_KEY_SECRET="unit_test_secret_key_value",
+    RAZORPAY_WEBHOOK_SECRET="unit_test_webhook_secret",
+)
 class BillingAndSubscriptionTests(TestCase):
     """
     Comprehensive test suite for Razorpay payments, subscriptions,
@@ -85,6 +95,24 @@ class BillingAndSubscriptionTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
+    def _mock_razorpay_order_create(self, order_id=None):
+        def _fake_create(data):
+            return {
+                "id": order_id or f"order_{uuid.uuid4().hex[:14]}",
+                "entity": "order",
+                "amount": data["amount"],
+                "amount_paid": 0,
+                "amount_due": data["amount"],
+                "currency": data["currency"],
+                "receipt": data["receipt"],
+                "status": "created",
+                "notes": data.get("notes", {}),
+            }
+
+        mock_client = MagicMock()
+        mock_client.order.create.side_effect = _fake_create
+        return mock_client
+
     # ==========================================
     # 1. Plan Retrieval & Catalog Tests
     # ==========================================
@@ -131,14 +159,25 @@ class BillingAndSubscriptionTests(TestCase):
             "plan_id": "growth",
             "company_id": str(self.company.id)
         }
-        response = self.client.post(url, payload, format='json')
+        mock_client = self._mock_razorpay_order_create()
+        with patch.object(RazorpayService, 'get_client', return_value=mock_client):
+            response = self.client.post(url, payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         data = response.json()
         self.assertTrue(data.get("success"))
+        self.assertEqual(data.get("amount"), 176882)
+        self.assertEqual(data.get("currency"), "INR")
+        self.assertTrue(data.get("order_id", "").startswith("order_"))
         checkout = data.get("checkout")
         self.assertEqual(checkout["amount"], 176882)
         self.assertEqual(checkout["currency"], "INR")
         self.assertTrue(checkout["order_id"].startswith("order_"))
+
+        # Verify Razorpay API received exact paise amount and currency
+        mock_client.order.create.assert_called_once()
+        sent_data = mock_client.order.create.call_args.kwargs['data']
+        self.assertEqual(sent_data['amount'], 176882)
+        self.assertEqual(sent_data['currency'], 'INR')
 
         # Verify PaymentTransaction was persisted
         txn = PaymentTransaction.objects.filter(razorpay_order_id=checkout["order_id"]).first()
@@ -146,6 +185,42 @@ class BillingAndSubscriptionTests(TestCase):
         self.assertEqual(txn.company, self.company)
         self.assertEqual(txn.amount_paise, 176882)
         self.assertEqual(txn.status, "created")
+
+    def test_create_order_rejects_below_minimum_100_paise(self):
+        """Orders below Razorpay minimum of 100 paise (INR 1.00) must be rejected."""
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        with self.assertRaises(DRFValidationError):
+            RazorpayService.create_order(amount_paise=99, currency="INR", receipt="rcpt_small")
+        with self.assertRaises(DRFValidationError):
+            RazorpayService.create_order(amount_paise=0, currency="INR", receipt="rcpt_zero")
+
+    @override_settings(RAZORPAY_KEY_ID="", RAZORPAY_KEY_SECRET="")
+    def test_create_checkout_order_missing_credentials_returns_401(self):
+        """Missing Razorpay credentials must return 401 instead of falling back to fake stubs."""
+        url = reverse('billing-checkout-create-order')
+        response = self.client.post(url, {"plan_id": "growth", "company_id": str(self.company.id)}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertFalse(response.json().get("success", True))
+
+    def test_create_checkout_order_razorpay_auth_failure_returns_401(self):
+        """Razorpay authentication failure from API returns 401."""
+        import razorpay
+        mock_client = MagicMock()
+        mock_client.order.create.side_effect = razorpay.errors.BadRequestError("Authentication failed")
+        url = reverse('billing-checkout-create-order')
+        with patch.object(RazorpayService, 'get_client', return_value=mock_client):
+            response = self.client.post(url, {"plan_id": "growth", "company_id": str(self.company.id)}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_create_checkout_order_razorpay_server_error_returns_500(self):
+        """Razorpay upstream gateway/server error returns 500 cleanly."""
+        import razorpay
+        mock_client = MagicMock()
+        mock_client.order.create.side_effect = razorpay.errors.ServerError("Gateway unavailable")
+        url = reverse('billing-checkout-create-order')
+        with patch.object(RazorpayService, 'get_client', return_value=mock_client):
+            response = self.client.post(url, {"plan_id": "growth", "company_id": str(self.company.id)}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
 
     def test_create_checkout_order_invalid_plan(self):
         """Reject checkout requests with non-existent plan ID."""
@@ -174,11 +249,12 @@ class BillingAndSubscriptionTests(TestCase):
     def test_verify_payment_success_and_activation(self):
         """Valid payment signature activates subscription, marks transaction captured, and issues invoice."""
         # 1. Create order
-        checkout = SubscriptionService.create_checkout_order(
-            company=self.company,
-            user=self.user,
-            plan_id="pro_ai"
-        )
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(
+                company=self.company,
+                user=self.user,
+                plan_id="pro_ai"
+            )
         order_id = checkout["order_id"]
         payment_id = f"pay_{uuid.uuid4().hex[:14]}"
         valid_signature = RazorpayService.compute_signature(order_id, payment_id)
@@ -213,13 +289,20 @@ class BillingAndSubscriptionTests(TestCase):
         self.assertEqual(inv.transaction, txn)
         self.assertEqual(inv.total_amount_paise, 306682)
 
+    def test_verify_payment_missing_fields_rejected(self):
+        """Missing payment verification fields must return 400 Bad Request."""
+        url = reverse('billing-checkout-verify')
+        response = self.client.post(url, {"company_id": str(self.company.id), "razorpay_order_id": "order_123"}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
     def test_verify_payment_tampered_signature_rejected(self):
         """Tampered signature is rejected and marks transaction as failed."""
-        checkout = SubscriptionService.create_checkout_order(
-            company=self.company,
-            user=self.user,
-            plan_id="growth"
-        )
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(
+                company=self.company,
+                user=self.user,
+                plan_id="growth"
+            )
         order_id = checkout["order_id"]
         payment_id = f"pay_{uuid.uuid4().hex[:14]}"
         fake_signature = "invalid_tampered_signature_hash_000000"
@@ -241,11 +324,12 @@ class BillingAndSubscriptionTests(TestCase):
 
     def test_verify_payment_idempotent_duplicate_callback(self):
         """Repeated verification call with identical credentials does not create duplicate subscriptions."""
-        checkout = SubscriptionService.create_checkout_order(
-            company=self.company,
-            user=self.user,
-            plan_id="starter"
-        )
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(
+                company=self.company,
+                user=self.user,
+                plan_id="starter"
+            )
         order_id = checkout["order_id"]
         payment_id = f"pay_{uuid.uuid4().hex[:14]}"
         valid_signature = RazorpayService.compute_signature(order_id, payment_id)
@@ -276,11 +360,12 @@ class BillingAndSubscriptionTests(TestCase):
 
     def test_webhook_payment_captured(self):
         """Razorpay webhook event payment.captured verifies and updates transaction."""
-        checkout = SubscriptionService.create_checkout_order(
-            company=self.company,
-            user=self.user,
-            plan_id="starter"
-        )
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(
+                company=self.company,
+                user=self.user,
+                plan_id="starter"
+            )
         order_id = checkout["order_id"]
         payment_id = f"pay_{uuid.uuid4().hex[:14]}"
 
@@ -429,11 +514,12 @@ class BillingAndSubscriptionTests(TestCase):
         initial_entries = LedgerEntry.objects.filter(company=self.company).count()
 
         # Complete checkout and activation
-        checkout = SubscriptionService.create_checkout_order(
-            company=self.company,
-            user=self.user,
-            plan_id="enterprise"
-        )
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(
+                company=self.company,
+                user=self.user,
+                plan_id="enterprise"
+            )
         payment_id = f"pay_{uuid.uuid4().hex[:14]}"
         sig = RazorpayService.compute_signature(checkout["order_id"], payment_id)
 

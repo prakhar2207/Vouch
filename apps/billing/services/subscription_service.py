@@ -38,6 +38,9 @@ class SubscriptionService:
         Creates an order for subscription checkout.
         Enforces plan validity, company authorization, and records pending transaction.
         """
+        if not SubscriptionPlan.objects.exists():
+            EntitlementService.sync_default_plans()
+
         try:
             plan = SubscriptionPlan.objects.get(id=plan_id, is_active=True)
         except SubscriptionPlan.DoesNotExist:

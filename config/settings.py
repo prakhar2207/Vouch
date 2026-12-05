@@ -559,9 +559,9 @@ LOGGING = {
 }
 
 # Razorpay Payment Gateway & Subscriptions Configuration
-RAZORPAY_KEY_ID = env.str('RAZORPAY_KEY_ID', default='rzp_test_srilekh_staging')
-RAZORPAY_KEY_SECRET = env.str('RAZORPAY_KEY_SECRET', default='test_secret_srilekh_12345')
-RAZORPAY_WEBHOOK_SECRET = env.str('RAZORPAY_WEBHOOK_SECRET', default='test_webhook_secret_67890')
+RAZORPAY_KEY_ID = env.str('RAZORPAY_KEY_ID', default='').strip()
+RAZORPAY_KEY_SECRET = env.str('RAZORPAY_KEY_SECRET', default='').strip()
+RAZORPAY_WEBHOOK_SECRET = env.str('RAZORPAY_WEBHOOK_SECRET', default='').strip()
 RAZORPAY_ENVIRONMENT = env.str('RAZORPAY_ENVIRONMENT', default='test').strip().lower()
 
 # Sandbox by Quicko GST Integration Configuration

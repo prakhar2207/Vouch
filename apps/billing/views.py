@@ -30,6 +30,7 @@ from apps.billing.serializers import (
 from apps.billing.services.entitlement_service import EntitlementService
 from apps.billing.services.subscription_service import SubscriptionService
 from apps.billing.services.invoice_service import InvoiceService
+from apps.billing.services.razorpay_service import RazorpayAuthError, RazorpayAPIError
 
 logger = logging.getLogger(__name__)
 
@@ -118,14 +119,29 @@ class CheckoutCreateOrderAPIView(APIView):
             raise PermissionDenied("Only company Owners or Admins can purchase subscriptions.")
 
         plan_id = serializer.validated_data['plan_id']
-        checkout_data = SubscriptionService.create_checkout_order(
-            company=company,
-            user=request.user,
-            plan_id=plan_id
-        )
+        try:
+            checkout_data = SubscriptionService.create_checkout_order(
+                company=company,
+                user=request.user,
+                plan_id=plan_id
+            )
+        except RazorpayAuthError as e:
+            return Response(
+                {"success": False, "error": str(e.detail)},
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+        except RazorpayAPIError as e:
+            return Response(
+                {"success": False, "error": str(e.detail)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
         return Response({
             "success": True,
+            "order_id": checkout_data["order_id"],
+            "amount": checkout_data["amount"],
+            "currency": checkout_data["currency"],
+            "key_id": checkout_data["key_id"],
             "checkout": checkout_data
         }, status=status.HTTP_201_CREATED)
 

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -10,7 +10,6 @@ import {
   Zap,
   ShieldCheck,
   Building,
-  HelpCircle,
   ArrowRight,
   Loader2,
   CheckCircle2,
@@ -19,7 +18,22 @@ import {
 import api from "@/utils/api";
 import { isAuthenticated } from "@/utils/auth";
 import { useCompany } from "@/context/CompanyContext";
-import { openRazorpayCheckout } from "@/lib/billing/razorpay-checkout";
+import { openRazorpayCheckout, RazorpayErrorPayload } from "@/lib/billing/razorpay-checkout";
+
+function extractCheckoutErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === "object") {
+    const axiosLike = err as { response?: { data?: { error?: string; detail?: string } }; message?: string; description?: string; reason?: string };
+    return (
+      axiosLike.response?.data?.error ||
+      axiosLike.response?.data?.detail ||
+      axiosLike.description ||
+      axiosLike.reason ||
+      axiosLike.message ||
+      fallback
+    );
+  }
+  return fallback;
+}
 
 interface Plan {
   id: string;
@@ -192,46 +206,59 @@ const STATIC_FALLBACK_PLANS: Plan[] = [
   },
 ];
 
-export function PricingView() {
+export function PricingView({ embeddedInPricingPage = false }: { embeddedInPricingPage?: boolean }) {
   const router = useRouter();
   const { activeCompany, availableCompanies } = useCompany();
   const [plans, setPlans] = useState<Plan[]>(STATIC_FALLBACK_PLANS);
-  const [loading, setLoading] = useState(true);
   const [processingPlanId, setProcessingPlanId] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
   const [currentSubPlanId, setCurrentSubPlanId] = useState<string | null>(null);
-  const isAuthed = isAuthenticated();
+
+  const isAuthed = useSyncExternalStore(
+    () => () => {},
+    () => isAuthenticated(),
+    () => false
+  );
+
+  const targetCompany = activeCompany || availableCompanies[0] || null;
 
   useEffect(() => {
+    let active = true;
     async function fetchPlansAndSub() {
       try {
         const res = await api.get("/api/v1/billing/plans/");
-        if (res.data?.success && Array.isArray(res.data.plans) && res.data.plans.length > 0) {
+        if (active && res.data?.success && Array.isArray(res.data.plans) && res.data.plans.length > 0) {
           setPlans(res.data.plans);
         }
       } catch (err) {
         console.warn("Could not fetch live plans, using verified matrix fallback.", err);
-      } finally {
-        setLoading(false);
       }
 
-      if (isAuthed && activeCompany?.id) {
+      if (isAuthed && targetCompany?.id) {
         try {
-          const subRes = await api.get(`/api/v1/billing/subscription/?company_id=${activeCompany.id}`);
-          if (subRes.data?.subscription?.plan?.id) {
+          const subRes = await api.get(`/api/v1/billing/subscription/?company_id=${targetCompany.id}`);
+          if (!active) return;
+          if (subRes.data?.subscription?.plan?.id && subRes.data?.subscription?.is_currently_active) {
             setCurrentSubPlanId(subRes.data.subscription.plan.id);
+          } else {
+            setCurrentSubPlanId(null);
           }
         } catch {
-          // ignore error for free tier
+          if (active) setCurrentSubPlanId(null);
         }
       }
     }
 
     fetchPlansAndSub();
-  }, [isAuthed, activeCompany?.id]);
+    return () => {
+      active = false;
+    };
+  }, [isAuthed, targetCompany?.id]);
 
   const handleSelectPlan = async (plan: Plan) => {
     setCheckoutError(null);
+    setCheckoutNotice(null);
 
     // If not authenticated, redirect to register/login with intent
     if (!isAuthed) {
@@ -239,7 +266,7 @@ export function PricingView() {
       return;
     }
 
-    if (!activeCompany?.id) {
+    if (!targetCompany?.id) {
       setCheckoutError("Please select or create an active company workspace to assign the subscription.");
       return;
     }
@@ -250,36 +277,41 @@ export function PricingView() {
       // 1. Create checkout order on backend
       const orderRes = await api.post("/api/v1/billing/checkout/create-order/", {
         plan_id: plan.id,
-        company_id: activeCompany.id,
+        company_id: targetCompany.id,
       });
 
-      if (!orderRes.data?.success || !orderRes.data.checkout) {
+      const checkout = orderRes.data?.checkout;
+      const orderId = checkout?.order_id || orderRes.data?.order_id;
+      const orderAmount = checkout?.amount ?? orderRes.data?.amount;
+      const orderCurrency = checkout?.currency || orderRes.data?.currency || "INR";
+      const razorpayKeyId = checkout?.key_id || orderRes.data?.key_id || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "";
+
+      if (!orderRes.data?.success || !orderId || !orderAmount) {
         throw new Error(orderRes.data?.error || "Failed to initialize payment checkout order.");
       }
 
-      const checkout = orderRes.data.checkout;
-
       // 2. Open Razorpay Checkout Modal
       await openRazorpayCheckout({
-        key: checkout.key_id,
-        amount: checkout.amount,
-        currency: checkout.currency,
-        orderId: checkout.order_id,
+        key: razorpayKeyId,
+        amount: orderAmount,
+        currency: orderCurrency,
+        orderId,
         name: "SriLekh Accounting",
         description: `${plan.name} Annual Subscription (+ 18% GST)`,
         prefill: {
-          name: activeCompany.name,
-          email: activeCompany.email || "",
+          name: targetCompany.name,
+          email: targetCompany.email || "",
+          contact: targetCompany.phone || "",
         },
         notes: {
-          company_id: activeCompany.id,
+          company_id: targetCompany.id,
           plan_id: plan.id,
         },
         onSuccess: async (paymentData) => {
           try {
             // 3. Cryptographically verify payment on backend
             const verifyRes = await api.post("/api/v1/billing/checkout/verify/", {
-              company_id: activeCompany.id,
+              company_id: targetCompany.id,
               razorpay_order_id: paymentData.razorpay_order_id,
               razorpay_payment_id: paymentData.razorpay_payment_id,
               razorpay_signature: paymentData.razorpay_signature,
@@ -289,55 +321,82 @@ export function PricingView() {
               // Redirect to settings billing page with invoice confirmation
               router.push("/settings/billing?activated=true");
             } else {
-              setCheckoutError("Payment verification failed on the server. Please contact support.");
+              setCheckoutError(verifyRes.data?.error || "Payment verification failed on the server. Please contact support.");
             }
-          } catch (err: any) {
-            setCheckoutError(err.response?.data?.error || "Failed to verify payment with server.");
+          } catch (err: unknown) {
+            setCheckoutError(
+              extractCheckoutErrorMessage(err, "Failed to verify payment with server.")
+            );
           } finally {
             setProcessingPlanId(null);
           }
         },
-        onError: (err: any) => {
-          setCheckoutError(err.description || err.message || "Payment cancelled or failed.");
+        onError: (err: RazorpayErrorPayload | Error) => {
+          setCheckoutError(
+            extractCheckoutErrorMessage(err, "Payment failed. Please try again.")
+          );
           setProcessingPlanId(null);
         },
         onDismiss: () => {
+          setCheckoutNotice("Payment checkout was cancelled. No charges were made — click a plan to try again.");
           setProcessingPlanId(null);
         },
       });
-    } catch (err: any) {
-      setCheckoutError(err.response?.data?.error || err.message || "Checkout failed. Please try again.");
+    } catch (err: unknown) {
+      setCheckoutError(
+        extractCheckoutErrorMessage(err, "Checkout failed. Please try again.")
+      );
       setProcessingPlanId(null);
     }
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+    <div className={embeddedInPricingPage ? "max-w-7xl mx-auto px-6 space-y-12" : "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12"}>
       {/* Header */}
       <div className="text-center max-w-3xl mx-auto space-y-4">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-xs font-semibold">
-          <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-          <span>Transparent Pricing for Indian Businesses</span>
-        </div>
-        <h1 className="text-3xl sm:text-5xl font-black tracking-tight text-slate-900 dark:text-white">
-          Accounting ERP Built for Indian MSMEs
-        </h1>
-        <p className="text-base sm:text-lg text-slate-600 dark:text-slate-400">
-          Core double-entry accounting and GST compliance are unlocked across all plans.
-          Choose the tier that matches your daily OCR scan volume and business analytics needs.
-        </p>
+        {!embeddedInPricingPage && (
+          <>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-xs font-semibold">
+              <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span>Transparent Pricing for Indian Businesses</span>
+            </div>
+            <h1 className="text-3xl sm:text-5xl font-black tracking-tight text-slate-900 dark:text-white">
+              Accounting ERP Built for Indian MSMEs
+            </h1>
+            <p className="text-base sm:text-lg text-slate-600 dark:text-slate-400">
+              Core double-entry accounting and GST compliance are unlocked across all plans.
+              Choose the tier that matches your daily OCR scan volume and business analytics needs.
+            </p>
+          </>
+        )}
 
-        {isAuthed && activeCompany && (
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300">
+        {isAuthed && targetCompany ? (
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300">
             <Building className="w-3.5 h-3.5" />
             <span>
-              Active Workspace: <strong>{activeCompany.name}</strong>
+              Active Workspace: <strong>{targetCompany.name}</strong>
             </span>
+          </div>
+        ) : !isAuthed ? (
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-muted/70 border border-border text-xs text-muted-foreground">
+            <span>
+              Already have a SriLekh account?{" "}
+              <Link href="/login?next=/pricing" className="font-bold text-primary hover:underline">
+                Sign in to subscribe with Razorpay
+              </Link>
+            </span>
+          </div>
+        ) : null}
+
+        {checkoutNotice && !checkoutError && (
+          <div role="status" className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300 flex items-center justify-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{checkoutNotice}</span>
           </div>
         )}
 
         {checkoutError && (
-          <div className="p-3 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-center justify-center gap-2">
+          <div role="alert" className="p-3 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-center justify-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{checkoutError}</span>
           </div>
@@ -345,10 +404,10 @@ export function PricingView() {
       </div>
 
       {/* Pricing Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mt-12">
+      <div className={embeddedInPricingPage ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch" : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mt-12"}>
         {plans.map((plan) => {
           const isCurrent = currentSubPlanId === plan.id;
-          const isPopular = plan.id === "growth";
+          const isPopular = plan.id === "pro_ai";
           const isProcessing = processingPlanId === plan.id;
 
           return (
@@ -504,43 +563,45 @@ export function PricingView() {
       </div>
 
       {/* Trust & Guarantee Banner */}
-      <div className="mt-16 p-6 sm:p-8 rounded-2xl bg-slate-50 dark:bg-card/40 border border-border grid grid-cols-1 md:grid-cols-3 gap-6 text-center md:text-left">
-        <div className="flex flex-col sm:flex-row items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5" />
+      {!embeddedInPricingPage && (
+        <div className="mt-16 p-6 sm:p-8 rounded-2xl bg-slate-50 dark:bg-card/40 border border-border grid grid-cols-1 md:grid-cols-3 gap-6 text-center md:text-left">
+          <div className="flex flex-col sm:flex-row items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-foreground">Secure Razorpay Payments</h4>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Encrypted UPI, Cards, NetBanking, and automated GST billing receipts.
+              </p>
+            </div>
           </div>
-          <div>
-            <h4 className="text-sm font-bold text-foreground">Secure Razorpay Payments</h4>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Encrypted UPI, Cards, NetBanking, and automated GST billing receipts.
-            </p>
-          </div>
-        </div>
 
-        <div className="flex flex-col sm:flex-row items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center shrink-0">
-            <Zap className="w-5 h-5" />
+          <div className="flex flex-col sm:flex-row items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center shrink-0">
+              <Zap className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-foreground">Instant Plan Activation</h4>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                OCR scan quotas and analytics unlock immediately upon payment verification.
+              </p>
+            </div>
           </div>
-          <div>
-            <h4 className="text-sm font-bold text-foreground">Instant Plan Activation</h4>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              OCR scan quotas and analytics unlock immediately upon payment verification.
-            </p>
-          </div>
-        </div>
 
-        <div className="flex flex-col sm:flex-row items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center shrink-0">
-            <Building className="w-5 h-5" />
-          </div>
-          <div>
-            <h4 className="text-sm font-bold text-foreground">Double-Entry Accounting Unlocked</h4>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Zero paywalls on sales invoicing, ledger books, inventory, and GST reports.
-            </p>
+          <div className="flex flex-col sm:flex-row items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center shrink-0">
+              <Building className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-foreground">Double-Entry Accounting Unlocked</h4>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Zero paywalls on sales invoicing, ledger books, inventory, and GST reports.
+              </p>
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

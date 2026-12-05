@@ -1,10 +1,9 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import {
   CreditCard,
-  ShieldCheck,
   Zap,
   ArrowUpRight,
   Download,
@@ -12,13 +11,20 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
-  XCircle,
   FileText,
   RefreshCw,
 } from "lucide-react";
 import api, { API_BASE_URL } from "@/utils/api";
 import { useCompany } from "@/context/CompanyContext";
 import { getAccessToken } from "@/utils/auth";
+
+function getBillingErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === "object") {
+    const e = err as { response?: { data?: { error?: string; detail?: string } }; message?: string };
+    return e.response?.data?.error || e.response?.data?.detail || e.message || fallback;
+  }
+  return fallback;
+}
 
 interface SubscriptionInfo {
   id: string;
@@ -88,15 +94,18 @@ export function BillingSettingsView() {
   const [cancelReason, setCancelReason] = useState("");
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
-  const fetchData = async () => {
-    if (!activeCompany?.id) return;
-    setLoading(true);
-    setFeedback(null);
+  const companyId = activeCompany?.id;
+
+  const fetchData = useCallback(async (showSpinner = true) => {
+    if (!companyId) return;
+    if (showSpinner) {
+      setLoading(true);
+    }
     try {
       const [subRes, invRes, txnRes] = await Promise.all([
-        api.get(`/api/v1/billing/subscription/?company_id=${activeCompany.id}`),
-        api.get(`/api/v1/billing/invoices/?company_id=${activeCompany.id}`),
-        api.get(`/api/v1/billing/payments/?company_id=${activeCompany.id}`),
+        api.get(`/api/v1/billing/subscription/?company_id=${companyId}`),
+        api.get(`/api/v1/billing/invoices/?company_id=${companyId}`),
+        api.get(`/api/v1/billing/payments/?company_id=${companyId}`),
       ]);
 
       if (subRes.data?.subscription) {
@@ -116,20 +125,32 @@ export function BillingSettingsView() {
       if (txnRes.data?.transactions) {
         setTransactions(txnRes.data.transactions);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn("Failed to load billing details:", err);
       setFeedback({
         type: "error",
-        message: err.response?.data?.error || "Could not load subscription details.",
+        message: getBillingErrorMessage(err, "Could not load subscription details."),
       });
     } finally {
       setLoading(false);
     }
-  };
+  }, [companyId]);
 
   useEffect(() => {
-    fetchData();
-  }, [activeCompany?.id]);
+    const timer = setTimeout(() => {
+      void fetchData(false);
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("activated") === "true") {
+          setFeedback({
+            type: "success",
+            message: "Payment verified! Your subscription is now active and your GST tax invoice is available below.",
+          });
+        }
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [fetchData]);
 
   const handleCancelSubscription = async () => {
     if (!activeCompany?.id) return;
@@ -146,12 +167,12 @@ export function BillingSettingsView() {
           message: "Subscription cancelled. Access remains active until the end of your billing cycle.",
         });
         setShowCancelModal(false);
-        fetchData();
+        void fetchData(true);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setFeedback({
         type: "error",
-        message: err.response?.data?.error || "Failed to cancel subscription.",
+        message: getBillingErrorMessage(err, "Failed to cancel subscription."),
       });
     } finally {
       setCancelling(false);
@@ -185,8 +206,8 @@ export function BillingSettingsView() {
       a.click();
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
-    } catch (err: any) {
-      alert("Could not download invoice PDF: " + (err.message || "Unknown error"));
+    } catch (err: unknown) {
+      alert("Could not download invoice PDF: " + getBillingErrorMessage(err, "Unknown error"));
     }
   };
 
@@ -385,7 +406,7 @@ export function BillingSettingsView() {
             </p>
           </div>
           <button
-            onClick={fetchData}
+            onClick={() => void fetchData(true)}
             className="p-2 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
             title="Refresh Invoices"
           >
