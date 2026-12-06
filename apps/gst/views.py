@@ -647,6 +647,32 @@ class GSTRDirectPortalRefreshSessionAPIView(APIView):
         return Response(result)
 
 
+class GSTRDirectPortalITCBalanceAPIView(APIView):
+    """
+    GET /api/v1/gst/portal/itc-balance/<uuid:company_id>/
+    Retrieves the live Electronic Credit Ledger balance (carried-forward / previous claimable ITC)
+    from the connected GST Portal for the active registration / company.
+    """
+    permission_classes = [IsAuthenticated, CanViewGST]
+
+    def get(self, request, company_id):
+        company = get_company_or_404(request.user, company_id)
+        gstin = request.query_params.get('gstin')
+        reg_id = request.query_params.get('registration_id')
+        if not gstin and reg_id:
+            reg = GSTRegistration.objects.filter(id=reg_id, company=company).first()
+            if reg:
+                gstin = reg.gstin
+        force_refresh = str(request.query_params.get('refresh', '')).lower() in ('1', 'true', 'yes')
+        result = GSTPortalService.fetch_portal_itc_balance(
+            company=company,
+            gstin=gstin,
+            force_refresh=force_refresh,
+            user=request.user,
+        )
+        return Response(result, status=status.HTTP_200_OK)
+
+
 
 
 # ==============================================================================

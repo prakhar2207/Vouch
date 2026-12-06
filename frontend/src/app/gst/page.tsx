@@ -28,6 +28,7 @@ import {
   ArrowUpRight
 } from "lucide-react";
 import GSTINVerifyDialog from "@/components/gst/GSTINVerifyDialog";
+import PortalCreditLedgerCard from "@/components/gst/PortalCreditLedgerCard";
 
 export default function GSTWorkspacePage() {
   const { activeCompany, companyId } = useCompany();
@@ -358,6 +359,15 @@ export default function GSTWorkspacePage() {
         {/* TAB 1: OVERVIEW */}
         {activeTab === "overview" && (
           <div className="space-y-6">
+            {/* Live Electronic Credit Ledger (Claimable ITC) when GST Portal is connected */}
+            {companyId && (
+              <PortalCreditLedgerCard
+                companyId={companyId}
+                gstin={selectedReg?.gstin || activeCompany?.gstin || undefined}
+                registrationId={selectedRegId || undefined}
+              />
+            )}
+
             {/* Stat Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-5 rounded-2xl bg-card border border-border/80 shadow-xs space-y-2">

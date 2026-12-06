@@ -19,6 +19,7 @@ from .views import (
     GSTRDirectPortalStatusAPIView,
     GSTRDirectPortalDisconnectAPIView,
     GSTRDirectPortalRefreshSessionAPIView,
+    GSTRDirectPortalITCBalanceAPIView,
     # Phase 2 & 3 Sandbox by Quicko Integration Views
     GSTRegistrationListCreateAPIView,
     GSTRegistrationDetailAPIView,
@@ -148,6 +149,7 @@ urlpatterns = [
     path('portal/verify-otp/', GSTRDirectPortalVerifyOTPAPIView.as_view(), name='gst_portal_verify_otp'),
     path('portal/disconnect/', GSTRDirectPortalDisconnectAPIView.as_view(), name='gst_portal_disconnect'),
     path('portal/refresh/', GSTRDirectPortalRefreshSessionAPIView.as_view(), name='gst_portal_refresh'),
+    path('portal/itc-balance/<uuid:company_id>/', GSTRDirectPortalITCBalanceAPIView.as_view(), name='gst_portal_itc_balance'),
     path('portal/upload-gstr1/', GSTRDirectPortalUploadGSTR1APIView.as_view(), name='gst_portal_upload_gstr1'),
     path('portal/status/<uuid:company_id>/<str:ref_id>/', GSTRDirectPortalStatusAPIView.as_view(), name='gst_portal_status'),
 

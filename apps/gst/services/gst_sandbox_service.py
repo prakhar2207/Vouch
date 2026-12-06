@@ -1471,3 +1471,131 @@ class GSTPortalService:
             "status": "SUBMITTED",
             "message": "Return is currently being processed by the GST Common Portal."
         }
+
+    @classmethod
+    def fetch_portal_itc_balance(
+        cls,
+        company: Company,
+        gstin: Optional[str] = None,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+        force_refresh: bool = False,
+        user: Any = None,
+    ) -> Dict[str, Any]:
+        """
+        Fetches the taxpayer's live Electronic Credit Ledger balance (carried-forward /
+        previous claimable ITC across IGST, CGST, SGST, Cess) from the connected GST Portal.
+        """
+        sess = cls.get_session_info(company, gstin)
+        taxpayer_gstin = sess["gstin"]
+        reg = sess["registration"]
+        active_token = sess["auth_token"]
+
+        if not active_token or sess["is_expired"] or not sess["is_connected"]:
+            return {
+                "success": False,
+                "is_portal_connected": False,
+                "gstin": taxpayer_gstin,
+                "code": "AUTHENTICATION_REQUIRED",
+                "error": "GST Portal is not connected or session has expired.",
+            }
+
+        client = SandboxGSTClient(company=company, registration=reg)
+        if not client.is_configured():
+            return {
+                "success": False,
+                "is_portal_connected": True,
+                "gstin": taxpayer_gstin,
+                "code": "GATEWAY_NOT_CONFIGURED",
+                "error": "GST Gateway API is not configured.",
+            }
+
+        today = timezone.localdate()
+        to_dt_str = to_date or today.strftime("%d/%m/%Y")
+        from_dt_str = from_date or (today - timedelta(days=360)).strftime("%d/%m/%Y")
+
+        cache_key = f"gst_portal_itc_bal_{company.id}_{taxpayer_gstin}_{from_dt_str}_{to_dt_str}"
+        if not force_refresh:
+            cached = cache.get(cache_key)
+            if isinstance(cached, dict) and cached.get("success"):
+                return cached
+
+        res = client.fetch_itc_ledger(
+            from_date=from_dt_str,
+            to_date=to_dt_str,
+            session_token=active_token,
+            user=user,
+        )
+        if not res.get("success"):
+            return {
+                "success": False,
+                "is_portal_connected": True,
+                "gstin": taxpayer_gstin,
+                "from_date": from_dt_str,
+                "to_date": to_dt_str,
+                "error": sanitize_error_message(res.get("error") or "Failed to fetch Electronic Credit Ledger from GST Portal."),
+            }
+
+        # Unwrap nested 'data' wrappers until 'itcLdgDtls' or 'cl_bal' is found
+        root = res.get("data") or {}
+        for _ in range(5):
+            if not isinstance(root, dict):
+                root = {}
+                break
+            if "itcLdgDtls" in root or "cl_bal" in root:
+                break
+            inner = root.get("data")
+            if isinstance(inner, dict):
+                root = inner
+            else:
+                break
+
+        itc_details = root.get("itcLdgDtls") if isinstance(root.get("itcLdgDtls"), dict) else root
+        cl_bal = itc_details.get("cl_bal") if isinstance(itc_details.get("cl_bal"), dict) else {}
+        op_bal = itc_details.get("op_bal") if isinstance(itc_details.get("op_bal"), dict) else {}
+        txns = itc_details.get("tr") if isinstance(itc_details.get("tr"), list) else []
+
+        def _num(d: Dict[str, Any], key: str) -> float:
+            try:
+                return float(d.get(key) or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        igst = _num(cl_bal, "igstTaxBal")
+        cgst = _num(cl_bal, "cgstTaxBal")
+        sgst = _num(cl_bal, "sgstTaxBal")
+        cess = _num(cl_bal, "cessTaxBal")
+        total = _num(cl_bal, "tot_rng_bal") or (igst + cgst + sgst + cess)
+
+        op_igst = _num(op_bal, "igstTaxBal")
+        op_cgst = _num(op_bal, "cgstTaxBal")
+        op_sgst = _num(op_bal, "sgstTaxBal")
+        op_cess = _num(op_bal, "cessTaxBal")
+        op_total = _num(op_bal, "tot_rng_bal") or (op_igst + op_cgst + op_sgst + op_cess)
+
+        payload = {
+            "success": True,
+            "is_portal_connected": True,
+            "gstin": taxpayer_gstin,
+            "from_date": itc_details.get("fr_dt") or from_dt_str,
+            "to_date": itc_details.get("to_dt") or to_dt_str,
+            "closing_balance": {
+                "igst": igst,
+                "cgst": cgst,
+                "sgst": sgst,
+                "cess": cess,
+                "total": total,
+            },
+            "opening_balance": {
+                "igst": op_igst,
+                "cgst": op_cgst,
+                "sgst": op_sgst,
+                "cess": op_cess,
+                "total": op_total,
+            },
+            "transactions_count": len(txns),
+            "recent_transactions": txns[:10],
+            "fetched_at": timezone.now().isoformat(),
+        }
+        cache.set(cache_key, payload, timeout=300)
+        return payload
