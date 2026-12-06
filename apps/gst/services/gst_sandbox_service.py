@@ -1353,6 +1353,7 @@ class GSTPortalService:
             "success": True,
             "status": final_status,
             "filing_id": str(filing_rec.id),
+            "reference_id": provider_ref,
             "provider_reference": provider_ref,
             "ref_id": provider_ref,
             "arn": gov_arn or "",
