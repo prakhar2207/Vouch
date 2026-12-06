@@ -9,6 +9,7 @@ import {
   isActionableFinding,
   filterFindings,
   getFindingsCounts,
+  getPrimaryFindingCategory,
   AccountingFindingItem,
 } from "./health-filters";
 
@@ -43,6 +44,23 @@ describe("SriLekh Books Health — Filter & Categorization Suite", () => {
     fix_type: "MERGE_INVENTORY_ITEMS",
     is_actionable: true,
   };
+
+  it("uses the backend category as the sole primary classification", () => {
+    const misleadingInventory = { ...negativeStockFinding, title: "Negative stock affects bank and tax valuation" };
+    assert.equal(getPrimaryFindingCategory(misleadingInventory), "INVENTORY");
+    assert.equal(filterFindings([misleadingInventory], "BANK", "").length, 0);
+    assert.equal(filterFindings([misleadingInventory], "GST", "").length, 0);
+    assert.equal(filterFindings([misleadingInventory], "INVENTORY", "").length, 1);
+  });
+
+  it("keeps duplicate overlays separate from primary category", () => {
+    assert.equal(getPrimaryFindingCategory(duplicateBankFinding), "BANK_CASH");
+    assert.equal(filterFindings([duplicateBankFinding], "BANK", "").length, 1);
+    assert.equal(filterFindings([duplicateBankFinding], "DUPLICATES", "").length, 1);
+    assert.equal(getPrimaryFindingCategory(inventoryMergeFinding), "INVENTORY");
+    assert.equal(filterFindings([inventoryMergeFinding], "INVENTORY", "").length, 1);
+    assert.equal(filterFindings([inventoryMergeFinding], "DUPLICATES", "").length, 1);
+  });
 
   const bankReconFinding: AccountingFindingItem = {
     id: "f-bank-1",

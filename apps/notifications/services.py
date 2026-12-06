@@ -8,19 +8,21 @@ logger = logging.getLogger(__name__)
 class NotificationService:
     @staticmethod
     def send_notification(user, title, message, link=None):
-        Notification.objects.create(user=user, title=title, message=message, link=link)
+        notification = Notification.objects.create(user=user, title=title, message=message, link=link)
         subs = PushSubscription.objects.filter(user=user)
         if not subs.exists():
+            logger.info("Push delivery skipped: no subscription (notification_id=%s user_id=%s)", notification.id, user.pk)
             return
 
         try:
             from pywebpush import webpush, WebPushException
         except ImportError:
+            logger.error("Push delivery unavailable: pywebpush is not installed (notification_id=%s)", notification.id)
             return
 
         vapid_private_key = getattr(settings, 'VAPID_PRIVATE_KEY', None)
         if not vapid_private_key:
-            logger.debug("VAPID_PRIVATE_KEY not configured. Skipping Web Push dispatch.")
+            logger.error("Push delivery unavailable: VAPID_PRIVATE_KEY is not configured (notification_id=%s)", notification.id)
             return
 
         payload = json.dumps({'title': title, 'body': message, 'url': link})
@@ -36,6 +38,6 @@ class NotificationService:
                 if ex.response and getattr(ex.response, 'status_code', 500) in [404, 410]:
                     sub.delete()
                 else:
-                    logger.error(str(ex))
+                    logger.error("Push delivery failed (notification_id=%s subscription_id=%s status=%s)", notification.id, sub.pk, getattr(ex.response, 'status_code', None))
             except Exception as ex:
-                logger.error(f"Webpush error: {ex}")
+                logger.exception("Push delivery failed unexpectedly (notification_id=%s subscription_id=%s): %s", notification.id, sub.pk, ex)
