@@ -7,6 +7,7 @@ import { isAuthenticated } from "@/utils/auth";
 import { api } from "@/utils/api";
 import { useCompany } from "@/context/CompanyContext";
 import DashboardLayout from "@/components/DashboardLayout";
+import PortalCreditLedgerCard from "@/components/gst/PortalCreditLedgerCard";
 import {
   ShieldAlert,
   ShieldCheck,
@@ -638,6 +639,15 @@ export default function VendorITCRiskShieldPage() {
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
+        )}
+
+        {/* Live Electronic Credit Ledger (Claimable ITC) when GST Portal is connected */}
+        {companyId && (
+          <PortalCreditLedgerCard
+            companyId={companyId}
+            gstin={registrations.find((r) => r.id === selectedRegistrationId)?.gstin || activeCompany?.gstin || undefined}
+            registrationId={selectedRegistrationId || undefined}
+          />
         )}
 
         {/* SECTION 3: TOP METRIC STAT CARDS */}

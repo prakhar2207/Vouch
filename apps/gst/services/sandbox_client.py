@@ -758,3 +758,18 @@ class SandboxGSTClient:
             user=user,
             allow_retries=True
         )
+
+    def fetch_itc_ledger(self, from_date: str, to_date: str, session_token: Optional[str] = None, user: Any = None) -> Dict[str, Any]:
+        """
+        Retrieves the Electronic Credit Ledger (previous/closing claimable ITC balance & transactions):
+        GET /gst/compliance/tax-payer/ledgers/itc?from=DD/MM/YYYY&to=DD/MM/YYYY
+        """
+        return self.execute_request(
+            method='GET',
+            path="/gst/compliance/tax-payer/ledgers/itc",
+            params={"from": from_date, "to": to_date},
+            custom_session_token=session_token,
+            action='ITC_LEDGER_FETCH',
+            user=user,
+            allow_retries=True
+        )

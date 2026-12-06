@@ -712,5 +712,19 @@ export const gstApi = {
     const url = `${API_BASE_URL}/api/v1/gst/reconciliation/${companyId}/manual-match/`;
     const res = await api.post(url, { record_id: recordId, voucher_id: voucherId, notes }, { headers: getHeaders(companyId) });
     return res.data;
+  },
+
+  async getPortalITCBalance(
+    companyId: string,
+    opts?: { gstin?: string; registrationId?: string; refresh?: boolean }
+  ) {
+    const query = new URLSearchParams();
+    if (opts?.gstin) query.set('gstin', opts.gstin);
+    if (opts?.registrationId) query.set('registration_id', opts.registrationId);
+    if (opts?.refresh) query.set('refresh', '1');
+    const qs = query.toString();
+    const url = `${API_BASE_URL}/api/v1/gst/portal/itc-balance/${companyId}/${qs ? `?${qs}` : ''}`;
+    const res = await api.get(url, { headers: getHeaders(companyId) });
+    return res.data;
   }
 };
