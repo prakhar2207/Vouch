@@ -272,17 +272,26 @@ class GSTRound252PostgresConcurrencyTests(TransactionTestCase):
         self.assertEqual(base_res.status_code, 200)
         audit_before = GSTAuditLog.objects.filter(company=self.company).count()
 
-        with patch.object(GSTReturnWorkspace, "save", side_effect=RuntimeError("Simulated PostgreSQL failure")):
-            with self.assertRaises(RuntimeError):
-                client.post(
-                    save_url,
-                    {
-                        "period": "102026",
-                        "registration_id": str(self.reg1.id),
-                        "overrides": {"table_5_1": {"interest": {"igst": 999}}},
-                    },
-                    format="json",
-                )
+        orig_save = GSTReturnWorkspace.save
+
+        def fail_on_draft_save(instance, *args, **kwargs):
+            # Let get_or_create_workspace's update_fields=['sales_data_available', ...] succeed,
+            # then fail when GSTR3BDraftSaveAPIView calls ws.save() after mutating draft_payload.
+            if kwargs.get("update_fields") is None and instance.draft_payload:
+                raise RuntimeError("Simulated PostgreSQL failure after draft mutation")
+            return orig_save(instance, *args, **kwargs)
+
+        with patch.object(GSTReturnWorkspace, "save", autospec=True, side_effect=fail_on_draft_save):
+            err_res = client.post(
+                save_url,
+                {
+                    "period": "102026",
+                    "registration_id": str(self.reg1.id),
+                    "overrides": {"table_5_1": {"interest": {"igst": 999}}},
+                },
+                format="json",
+            )
+            self.assertEqual(err_res.status_code, 500)
 
         ws = GSTReturnWorkspace.objects.get(company=self.company, gst_registration=self.reg1, return_type="GSTR3B", return_period="102026")
         self.assertEqual(ws.draft_payload["effective_data"]["table_5_1"]["interest"]["igst"], 25.0)
