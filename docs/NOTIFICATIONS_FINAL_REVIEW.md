@@ -1,6 +1,6 @@
 # Notifications Final Review
 
-**Round 2.3 Verdict: NOT VERIFIED — remote CI/Vercel pending**
+**Round 2.3 Verdict: NOT VERIFIED — GitHub Actions pending**
 **Source:** `fix/books-health`, `81aa9d73380865ac67c47d355b5b11990b56edaa`
 **Target:** `origin/main`, `d0149d830881b17ecebe078691b6b6e63c62324d`
 **Review date:** 2026-12-06
@@ -38,4 +38,4 @@ Notification polling is tied to `CompanyContext.companyId`, sends `X-Company-ID`
 
 Unseen unread IDs are tracked per company; the initial list is silent, and later polls toast each new unread ID once. Company-switch, late-poll, unmount, logout, and toast-deduplication helper tests pass as part of **22/22 focused** and **76/76 full frontend tests**. Backend authorization/persistence code was not changed in the remediation commits; the original source commit's backend notification service change is included unchanged.
 
-The exact production dependency audit is clear; see the Books Health addendum for package paths, fixed versions, and the remaining dev-only `tar` advisory. No Web Push retry/outbox was introduced; push remains best effort. Final GitHub Actions and Vercel results are pending, so verdict remains **NOT VERIFIED**.
+The exact production dependency audit is clear; see the Books Health addendum for package paths, fixed versions, and the remaining dev-only `tar` advisory. No Web Push retry/outbox was introduced; push remains best effort. Vercel passed for pushed head `0d1dc8c7f4ac104529714d0b7ce04f2d01f58840`; GitHub Actions remains pending because no PR was opened. The verdict remains **NOT VERIFIED**.

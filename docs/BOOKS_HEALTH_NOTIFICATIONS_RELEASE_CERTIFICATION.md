@@ -1,6 +1,6 @@
 # Books Health & Notifications Release Certification
 
-**Round 2.3 Verdict: NOT VERIFIED — remote CI/Vercel pending**
+**Round 2.3 Verdict: NOT VERIFIED — GitHub Actions pending**
 **Source branch:** `fix/books-health`
 **Source SHA:** `81aa9d73380865ac67c47d355b5b11990b56edaa`
 **Target branch:** `main`
@@ -68,8 +68,8 @@ The candidate is based on latest main and contains the reviewed source commit pl
 | TypeScript | PASS: `npx tsc --noEmit --incremental false` |
 | Next production build | PASS; staging API URL; 61 static pages generated |
 | GitHub Actions on final candidate | NOT VERIFIED yet |
-| Vercel on final candidate | NOT VERIFIED yet |
+| Vercel status on pushed head `0d1dc8c7f4ac104529714d0b7ce04f2d01f58840` | PASS: [deployment check](https://vercel.com/trail-blazer/vouch/AvrcBWjajomFxRp6J6iCZ1s1B4sE) |
 | PostgreSQL backend suite on final candidate | NOT VERIFIED yet; backend source change is unchanged from the previously passing source run, but latest-candidate CI is pending |
 | Production deployment/migration | NOT PERFORMED |
 
-**Decision: NOT VERIFIED; do not merge or push to main yet.** The local required checks pass, but mandatory GitHub Actions/Vercel checks for the final PR head are still outstanding. The dev-only tar advisory and absence of a PostgreSQL run against the final head are recorded limitations. No production migration or data change was made.
+**Decision: NOT VERIFIED; do not merge or push to main yet.** Local required checks and the Vercel status pass. GitHub Actions and PostgreSQL verification for a PR head remain outstanding. The dev-only tar advisory is a recorded limitation. No production migration or data change was made.

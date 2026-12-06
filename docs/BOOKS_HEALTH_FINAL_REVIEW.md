@@ -1,6 +1,6 @@
 # Books Health Final Review
 
-**Round 2.3 Verdict: NOT VERIFIED — remote CI/Vercel pending**
+**Round 2.3 Verdict: NOT VERIFIED — GitHub Actions pending**
 **Source:** `fix/books-health`, `81aa9d73380865ac67c47d355b5b11990b56edaa`
 **Target:** `origin/main`, `d0149d830881b17ecebe078691b6b6e63c62324d`
 **Review date:** 2026-12-06
@@ -46,4 +46,6 @@ Focused regression tests simulate out-of-order company A/B health results, overl
 
 The exact `npm audit --omit=dev` initially reproduced the high findings: DOMPurify `3.4.17` (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j) via `jspdf`, and nested minimatch `11.0.8` (GHSA-3924-r96c-gp9w) via `@serwist/next` → `@serwist/build` → `glob`. Lockfile-only semver-compatible updates moved them to DOMPurify `3.5.1` and minimatch `11.0.10`; declared package ranges were preserved. `npm ci` completed and the exact production audit reports **0 vulnerabilities**. Source review found no direct DOMPurify call or jsPDF HTML-rendering use; minimatch is in Serwist build scanning. Both were patched to satisfy CI regardless of that limited app usage.
 
-The full, dev-inclusive audit still reports one high `tar` advisory at `tar@7.5.24`, pulled by dev-only `@capacitor/cli@8.6.3` (`tar: ^7.5.3`). npm's non-forced fix updated compatible packages but cannot move that dependency outside the parent's range; the fixed tar release is on major 8. `tar` is not in the production install and this finding does not appear in the CI's production-only audit. Its major upgrade was not forced. GitHub Actions and Vercel checks for the final candidate have not yet run; this review is therefore **NOT VERIFIED**, not production certified.
+The full, dev-inclusive audit still reports one high `tar` advisory at `tar@7.5.24`, pulled by dev-only `@capacitor/cli@8.6.3` (`tar: ^7.5.3`). npm's non-forced fix updated compatible packages but cannot move that dependency outside the parent's range; the fixed tar release is on major 8. `tar` is not in the production install and this finding does not appear in the CI's production-only audit. Its major upgrade was not forced. GitHub Actions for the final candidate has not yet run; this review is therefore **NOT VERIFIED**, not production certified.
+
+The Vercel commit status for pushed head `0d1dc8c7f4ac104529714d0b7ce04f2d01f58840` subsequently completed successfully ([deployment](https://vercel.com/trail-blazer/vouch/AvrcBWjajomFxRp6J6iCZ1s1B4sE)). GitHub Actions has no run for this head because `codex/**` push branches are outside the workflow's push filters; it requires the pending PR event. The PR creation API returned 403, and browser submission is awaiting the user's confirmation.

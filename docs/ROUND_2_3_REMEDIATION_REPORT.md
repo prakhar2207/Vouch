@@ -1,6 +1,6 @@
 # Round 2.3 Books Health & Notifications Remediation Report
 
-**Verdict: NOT VERIFIED — remote release checks pending**
+**Verdict: NOT VERIFIED — GitHub Actions pending**
 **Repository:** `prakhar2207/Vouch`
 **Base SHA:** `d0149d830881b17ecebe078691b6b6e63c62324d` (`origin/main`)
 **Reviewed source SHA:** `81aa9d73380865ac67c47d355b5b11990b56edaa` (`fix/books-health`)
@@ -52,9 +52,10 @@ The notification backend authorization, persistence-before-push behavior, and da
 | Production Next build | PASS, with staging API URL; 61 static pages generated |
 | Backend notification security/persistence tests | NOT RERUN; backend authorization/persistence source unchanged in remediation commits |
 | PostgreSQL CI for final candidate | NOT VERIFIED yet |
-| GitHub Actions and Vercel for final PR head | NOT VERIFIED yet |
+| Vercel status on pushed head `0d1dc8c7f4ac104529714d0b7ce04f2d01f58840` | PASS: [deployment check](https://vercel.com/trail-blazer/vouch/AvrcBWjajomFxRp6J6iCZ1s1B4sE) |
+| GitHub Actions for final PR head | NOT VERIFIED; no run started because draft PR creation is pending |
 
-The previous source run's backend PostgreSQL job passed, but that is not evidence for the final candidate. GitHub Actions and Vercel must pass on the final PR head before merge. No deployment, migration, or main update is authorized until those required checks are observed green.
+The previous source run's backend PostgreSQL job passed, but that is not evidence for the final candidate. GitHub Actions including the PostgreSQL job must pass on the final PR head before merge. No production deployment, migration, or main update is authorized until those required checks are observed green.
 
 ## Final decision
 
