@@ -401,7 +401,7 @@ export const gstApi = {
    */
   async getOverview(registrationId?: string, companyId?: string) {
     const params = registrationId ? `?registration_id=${registrationId}` : '';
-    const url = `${API_BASE_URL}/api/v1/gst/overview/${params}`;
+    const url = `${API_BASE_URL}/api/v1/gst/overview/${companyId}/${params}`;
     const res = await api.get(url, { headers: getHeaders(companyId) });
     return res.data;
   },
@@ -413,7 +413,7 @@ export const gstApi = {
     const query = new URLSearchParams();
     if (period) query.set('period', period);
     if (registrationId) query.set('registration_id', registrationId);
-    const url = `${API_BASE_URL}/api/v1/gst/returns/gstr1/workspace/?${query.toString()}`;
+    const url = `${API_BASE_URL}/api/v1/gst/returns/gstr1/${companyId}/?${query.toString()}`;
     const res = await api.get(url, { headers: getHeaders(companyId) });
     return res.data;
   },
@@ -426,7 +426,7 @@ export const gstApi = {
     registration_id?: string;
     tables: Record<string, any>;
   }, companyId?: string) {
-    const url = `${API_BASE_URL}/api/v1/gst/returns/gstr1/submit/`;
+    const url = `${API_BASE_URL}/api/v1/gst/returns/gstr1/submit/${companyId}/`;
     const res = await api.post(url, payload, { headers: getHeaders(companyId) });
     return res.data;
   },
@@ -438,7 +438,7 @@ export const gstApi = {
     const query = new URLSearchParams();
     if (period) query.set('period', period);
     if (registrationId) query.set('registration_id', registrationId);
-    const url = `${API_BASE_URL}/api/v1/gst/returns/gstr3b/workspace/?${query.toString()}`;
+    const url = `${API_BASE_URL}/api/v1/gst/returns/gstr3b/${companyId}/?${query.toString()}`;
     const res = await api.get(url, { headers: getHeaders(companyId) });
     return res.data;
   },
@@ -452,8 +452,11 @@ export const gstApi = {
     match_category?: string;
     search?: string;
   }, companyId?: string) {
-    const query = new URLSearchParams(params as Record<string, string>);
-    const url = `${API_BASE_URL}/api/v1/gst/reconciliation/gstr2b/?${query.toString()}`;
+    const cleanParams = Object.fromEntries(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== '')
+    ) as Record<string, string>;
+    const query = new URLSearchParams(cleanParams);
+    const url = `${API_BASE_URL}/api/v1/gst/reconciliation/gstr2b/${companyId}/?${query.toString()}`;
     const res = await api.get(url, { headers: getHeaders(companyId) });
     return res.data;
   },
@@ -466,8 +469,9 @@ export const gstApi = {
     month: string | number;
     registration_id?: string;
   }, companyId?: string) {
-    const url = `${API_BASE_URL}/api/v1/gst/reconciliation/gstr2b/sync/`;
-    const res = await api.post(url, payload, { headers: getHeaders(companyId) });
+    const url = `${API_BASE_URL}/api/v1/gst/reconciliation/gstr2b/sync/${companyId}/`;
+    const period = `${String(payload.month).padStart(2, '0')}${payload.year}`;
+    const res = await api.post(url, { ...payload, period }, { headers: getHeaders(companyId) });
     return res.data;
   },
 
@@ -475,7 +479,7 @@ export const gstApi = {
    * Review a GSTR-2B record (ACCEPT, REJECT, DISPUTE)
    */
   async reviewGSTR2BRecord(recordId: string, action: string, notes?: string, companyId?: string) {
-    const url = `${API_BASE_URL}/api/v1/gst/reconciliation/gstr2b/records/${recordId}/review/`;
+    const url = `${API_BASE_URL}/api/v1/gst/reconciliation/gstr2b/review/${recordId}/`;
     const res = await api.post(url, { action, notes }, { headers: getHeaders(companyId) });
     return res.data;
   },
@@ -560,8 +564,11 @@ export const gstApi = {
    * Fetch GST compliance audit logs
    */
   async getAuditLogs(params?: { gstin?: string; action?: string }, companyId?: string) {
-    const query = new URLSearchParams(params as Record<string, string>);
-    const url = `${API_BASE_URL}/api/v1/gst/audit-logs/?${query.toString()}`;
+    const cleanParams = Object.fromEntries(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== '')
+    ) as Record<string, string>;
+    const query = new URLSearchParams(cleanParams);
+    const url = `${API_BASE_URL}/api/v1/gst/audit-logs/${companyId}/?${query.toString()}`;
     const res = await api.get(url, { headers: getHeaders(companyId) });
     return res.data;
   },
