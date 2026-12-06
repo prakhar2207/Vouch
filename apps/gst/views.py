@@ -2483,3 +2483,146 @@ class GSTReportingReallocateAPIView(APIView):
             }
         })
 
+
+
+# =============================================================================
+# Round 2.6 Provider-Neutral Return Filing Lifecycle, EVC & Reconciliation APIs
+# =============================================================================
+
+class GSTFilingCapabilitiesAPIView(APIView):
+    """
+    GET /api/v1/gst/filing/capabilities/<uuid:company_id>/
+    Returns live provider capability matrix, DSC status, and feature-flag state.
+    """
+    permission_classes = [IsAuthenticated, CanPrepareGST]
+
+    def get(self, request, company_id):
+        from apps.gst.services.filing_lifecycle_service import GSTReturnFilingService
+        company = get_company_or_404(request.user, company_id)
+        reg_id = request.query_params.get('registration_id')
+        registration = None
+        if reg_id:
+            registration = GSTRegistration.objects.filter(id=reg_id, company=company).first()
+            if not registration:
+                return Response({"success": False, "error": "GST Registration not found for this company."}, status=status.HTTP_404_NOT_FOUND)
+        caps = GSTReturnFilingService.get_capabilities(company, registration)
+        return Response({"success": True, **caps})
+
+
+class GSTFilingOperationsListAPIView(APIView):
+    """
+    GET /api/v1/gst/filing/operations/<uuid:company_id>/
+    Lists GSTFilingOperation records scoped strictly to company (and optional registration/return_type/period).
+    """
+    permission_classes = [IsAuthenticated, CanPrepareGST]
+
+    def get(self, request, company_id):
+        from apps.gst.models import GSTFilingOperation
+        from apps.gst.services.filing_lifecycle_service import GSTReturnFilingService
+        company = get_company_or_404(request.user, company_id)
+        qs = GSTFilingOperation.objects.filter(company=company).select_related('gst_registration')
+        reg_id = request.query_params.get('registration_id')
+        if reg_id:
+            qs = qs.filter(gst_registration_id=reg_id)
+        ret_type = request.query_params.get('return_type')
+        if ret_type:
+            qs = qs.filter(return_type=ret_type)
+        period = request.query_params.get('period')
+        if period:
+            _, _, norm_p, _ = GSTReturnsService.parse_period(period)
+            qs = qs.filter(return_period=norm_p)
+        return Response({
+            "success": True,
+            "operations": [GSTReturnFilingService.serialize_operation(op) for op in qs[:50]],
+        })
+
+
+class GSTFilingInitiateAPIView(APIView):
+    """
+    POST /api/v1/gst/filing/initiate/<uuid:company_id>/
+    Initiates an idempotent, concurrency-safe GST return filing operation.
+    Gated behind GST_ENABLE_LIVE_EVC_FILING & provider entitlement.
+    """
+    permission_classes = [IsAuthenticated, CanPrepareGST]
+
+    def post(self, request, company_id):
+        from apps.gst.services.filing_lifecycle_service import GSTReturnFilingService
+        company = get_company_or_404(request.user, company_id)
+        return_type = request.data.get('return_type')
+        period = request.data.get('period')
+        reg_id = request.data.get('registration_id')
+        filing_method = request.data.get('filing_method', 'EVC')
+        idempotency_key = request.data.get('idempotency_key')
+        signatory_pan = request.data.get('signatory_pan', '')
+
+        if return_type not in ('GSTR1', 'GSTR3B'):
+            return Response({"success": False, "error": "return_type must be GSTR1 or GSTR3B."}, status=status.HTTP_400_BAD_REQUEST)
+        if not period:
+            return Response({"success": False, "error": "period is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        registration = None
+        if reg_id:
+            registration = GSTRegistration.objects.filter(id=reg_id, company=company).first()
+            if not registration:
+                return Response({"success": False, "error": "GST Registration not found for this company."}, status=status.HTTP_404_NOT_FOUND)
+        if not registration:
+            registration = GSTRegistration.objects.filter(company=company, is_primary=True, status='ACTIVE').first()
+
+        res = GSTReturnFilingService.initiate_filing(
+            company=company,
+            registration=registration,
+            return_type=return_type,
+            return_period=period,
+            user=request.user,
+            filing_method=filing_method,
+            idempotency_key=idempotency_key,
+            signatory_pan=signatory_pan,
+        )
+        return Response(res, status=res.get("status_code", 200))
+
+
+class GSTFilingVerifyEVCAPIView(APIView):
+    """
+    POST /api/v1/gst/filing/verify-evc/<uuid:company_id>/
+    Verifies taxpayer-entered EVC OTP for an AWAITING_EVC_OR_DSC filing operation.
+    Never logs or persists OTP.
+    """
+    permission_classes = [IsAuthenticated, CanPrepareGST]
+
+    def post(self, request, company_id):
+        from apps.gst.services.filing_lifecycle_service import GSTReturnFilingService
+        company = get_company_or_404(request.user, company_id)
+        operation_id = request.data.get('operation_id')
+        otp = request.data.get('otp', '')
+        signatory_pan = request.data.get('signatory_pan', '')
+        if not operation_id:
+            return Response({"success": False, "error": "operation_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        res = GSTReturnFilingService.verify_evc_and_file(
+            company=company,
+            operation_id=operation_id,
+            otp=otp,
+            signatory_pan=signatory_pan,
+            user=request.user,
+        )
+        return Response(res, status=res.get("status_code", 200))
+
+
+class GSTFilingReconcileAPIView(APIView):
+    """
+    POST /api/v1/gst/filing/reconcile/<uuid:company_id>/
+    Reconciles an uncertain / pending GSTFilingOperation status.
+    """
+    permission_classes = [IsAuthenticated, CanPrepareGST]
+
+    def post(self, request, company_id):
+        from apps.gst.services.filing_lifecycle_service import GSTReturnFilingService
+        company = get_company_or_404(request.user, company_id)
+        operation_id = request.data.get('operation_id')
+        if not operation_id:
+            return Response({"success": False, "error": "operation_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        res = GSTReturnFilingService.reconcile_operation_status(
+            company=company,
+            operation_id=operation_id,
+            user=request.user,
+        )
+        return Response(res, status=res.get("status_code", 200))

@@ -55,6 +55,11 @@ from .views import (
     GSTReconciliationManualMatchAPIView,
     GSTReportingAllocationListAPIView,
     GSTReportingReallocateAPIView,
+    GSTFilingCapabilitiesAPIView,
+    GSTFilingOperationsListAPIView,
+    GSTFilingInitiateAPIView,
+    GSTFilingVerifyEVCAPIView,
+    GSTFilingReconcileAPIView,
 )
 from .itc_views import (
     GSTR2BUploadView,
@@ -161,4 +166,11 @@ urlpatterns = [
     # 11. GST Reporting Allocations & Reallocation Engine (Round 2.5)
     path('allocations/<uuid:company_id>/', GSTReportingAllocationListAPIView.as_view(), name='gst_allocations_list'),
     path('allocations/<uuid:company_id>/reallocate/', GSTReportingReallocateAPIView.as_view(), name='gst_allocations_reallocate'),
+
+    # 12. Round 2.6 Provider-Neutral Return Filing Lifecycle & EVC
+    path('filing/capabilities/<uuid:company_id>/', GSTFilingCapabilitiesAPIView.as_view(), name='gst_filing_capabilities'),
+    path('filing/operations/<uuid:company_id>/', GSTFilingOperationsListAPIView.as_view(), name='gst_filing_operations'),
+    path('filing/initiate/<uuid:company_id>/', GSTFilingInitiateAPIView.as_view(), name='gst_filing_initiate'),
+    path('filing/verify-evc/<uuid:company_id>/', GSTFilingVerifyEVCAPIView.as_view(), name='gst_filing_verify_evc'),
+    path('filing/reconcile/<uuid:company_id>/', GSTFilingReconcileAPIView.as_view(), name='gst_filing_reconcile'),
 ]

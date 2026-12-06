@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import DashboardLayout from "@/components/DashboardLayout";
 import PortalCreditLedgerCard from "@/components/gst/PortalCreditLedgerCard";
 import GSTR3BEditor from "@/components/gst/GSTR3BEditor";
+import FilingLifecyclePanel from "@/components/gst/FilingLifecyclePanel";
 import GSTRegistrationsView from "@/components/settings/GSTRegistrationsView";
 import GSTINVerifyDialog from "@/components/gst/GSTINVerifyDialog";
 import { useCompany } from "@/context/CompanyContext";
@@ -946,17 +947,40 @@ export default function UnifiedGSTWorkspacePage() {
                     </div>
                   </div>
                 )}
+
+                {companyId && (
+                  <FilingLifecyclePanel
+                    companyId={companyId}
+                    returnType="GSTR1"
+                    period={periodContext.mmYYYY}
+                    registrationId={selectedRegId}
+                    gstin={activeGstin}
+                    isReadOnly={isReadOnly}
+                    onStatusChange={fetchOverview}
+                  />
+                )}
               </div>
             )}
 
             {selectedReturn === "GSTR3B" && companyId && (
-              <GSTR3BEditor
-                companyId={companyId}
-                period={periodContext.mmYYYY}
-                registrationId={selectedRegId || undefined}
-                isReadOnly={isReadOnly}
-                onStatusChange={fetchOverview}
-              />
+              <div className="space-y-5">
+                <GSTR3BEditor
+                  companyId={companyId}
+                  period={periodContext.mmYYYY}
+                  registrationId={selectedRegId || undefined}
+                  isReadOnly={isReadOnly}
+                  onStatusChange={fetchOverview}
+                />
+                <FilingLifecyclePanel
+                  companyId={companyId}
+                  returnType="GSTR3B"
+                  period={periodContext.mmYYYY}
+                  registrationId={selectedRegId}
+                  gstin={activeGstin}
+                  isReadOnly={isReadOnly}
+                  onStatusChange={fetchOverview}
+                />
+              </div>
             )}
 
             {selectedReturn === "GSTR9" && (

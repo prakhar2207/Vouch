@@ -2025,3 +2025,96 @@ def protect_gst_filing_record_pre_delete(sender, instance, **kwargs):
         )
 
 
+
+
+class GSTFilingOperation(models.Model):
+    """
+    Round 2.6 Provider-Neutral Return Filing Operation & EVC/DSC Lifecycle Tracker.
+    Enforces idempotent initiation, atomic state transitions, and strict secret hygiene
+    (never stores EVC OTPs, portal passwords, or private signing keys).
+    """
+
+    LIFECYCLE_CHOICES = (
+        ('NOT_STARTED', 'Not Started'),
+        ('PREPARING', 'Preparing'),
+        ('DRAFT', 'Draft'),
+        ('VALIDATING', 'Validating'),
+        ('VALIDATED', 'Validated'),
+        ('READY_FOR_SUBMISSION', 'Ready for Submission'),
+        ('SUBMISSION_INITIATED', 'Submission Initiated'),
+        ('AWAITING_EVC_OR_DSC', 'Awaiting EVC or DSC'),
+        ('VERIFICATION_IN_PROGRESS', 'Verification in Progress'),
+        ('FILED', 'Filed'),
+        ('VALIDATION_FAILED', 'Validation Failed'),
+        ('SUBMISSION_FAILED', 'Submission Failed'),
+        ('VERIFICATION_FAILED', 'Verification Failed'),
+        ('EXPIRED', 'Expired'),
+        ('RECONCILIATION_REQUIRED', 'Reconciliation Required'),
+        ('CANCELLED', 'Cancelled'),
+    )
+
+    FILING_METHOD_CHOICES = (
+        ('EVC', 'Electronic Verification Code (EVC)'),
+        ('DSC', 'Digital Signature Certificate (DSC)'),
+        ('PORTAL_MANUAL', 'GST Portal Manual Sign-Off'),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='gst_filing_operations')
+    gst_registration = models.ForeignKey(
+        GSTRegistration,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='gst_filing_operations',
+    )
+    return_type = models.CharField(max_length=20, choices=[('GSTR1', 'GSTR-1'), ('GSTR3B', 'GSTR-3B')])
+    return_period = models.CharField(max_length=10, help_text="Normalized MMYYYY period")
+    financial_year = models.CharField(max_length=10, blank=True, default='')
+    payload_fingerprint = models.CharField(max_length=64, db_index=True)
+
+    provider = models.CharField(max_length=40, default='SANDBOX_CO_IN')
+    provider_operation_ref = models.CharField(max_length=128, blank=True, default='', db_index=True)
+    idempotency_key = models.CharField(max_length=128, unique=True)
+
+    lifecycle_state = models.CharField(max_length=32, choices=LIFECYCLE_CHOICES, default='READY_FOR_SUBMISSION', db_index=True)
+    filing_method = models.CharField(max_length=20, choices=FILING_METHOD_CHOICES, default='EVC')
+
+    # Challenge metadata only — NEVER store EVC OTPs or secrets
+    challenge_reference = models.CharField(max_length=128, blank=True, default='')
+    challenge_expires_at = models.DateTimeField(null=True, blank=True)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    max_attempts = models.PositiveSmallIntegerField(default=3)
+
+    arn = models.CharField(max_length=64, null=True, blank=True)
+    filed_at = models.DateTimeField(null=True, blank=True)
+    last_reconciled_at = models.DateTimeField(null=True, blank=True)
+
+    initiated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='gst_filing_operations_initiated',
+    )
+    error_code = models.CharField(max_length=64, blank=True, default='')
+    error_message = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['company', 'return_type', 'return_period']),
+            models.Index(fields=['company', 'lifecycle_state']),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['company', 'gst_registration', 'return_type', 'return_period'],
+                condition=models.Q(lifecycle_state='FILED'),
+                name='unique_filed_gst_operation_per_reg_period',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.company.name} {self.return_type} {self.return_period} [{self.lifecycle_state}]"

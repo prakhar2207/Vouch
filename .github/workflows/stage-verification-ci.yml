@@ -229,6 +229,7 @@ jobs:
             apps.gst.tests_round2_4_7_gstr2b_sync \
             apps.gst.tests_round2_compliance \
             apps.gst.tests_round2_5_2_pg_concurrency \
+            apps.gst.tests_round2_6_filing_lifecycle \
             --verbosity=2
 
   frontend-and-android-ci-build:

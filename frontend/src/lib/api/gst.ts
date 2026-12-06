@@ -809,5 +809,51 @@ export const gstApi = {
     const url = `${API_BASE_URL}/api/v1/gst/portal/upload-gstr1/`;
     const res = await api.post(url, { company_id: companyId, start_date: startDate, end_date: endDate, gstin }, { headers: getHeaders(companyId) });
     return res.data;
+  },
+
+  async getFilingCapabilities(companyId: string, registrationId?: string | null) {
+    const params = registrationId ? `?registration_id=${registrationId}` : "";
+    const url = `${API_BASE_URL}/api/v1/gst/filing/capabilities/${companyId}/${params}`;
+    const res = await api.get(url, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async getFilingOperations(companyId: string, returnType: string, period: string, registrationId?: string | null) {
+    const q = new URLSearchParams({ return_type: returnType, period });
+    if (registrationId) q.set("registration_id", registrationId);
+    const url = `${API_BASE_URL}/api/v1/gst/filing/operations/${companyId}/?${q.toString()}`;
+    const res = await api.get(url, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async initiateReturnFiling(
+    companyId: string,
+    payload: {
+      return_type: "GSTR1" | "GSTR3B";
+      period: string;
+      registration_id?: string | null;
+      filing_method?: "EVC" | "DSC";
+      idempotency_key?: string;
+      signatory_pan?: string;
+    }
+  ) {
+    const url = `${API_BASE_URL}/api/v1/gst/filing/initiate/${companyId}/`;
+    const res = await api.post(url, payload, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async verifyFilingEVC(
+    companyId: string,
+    payload: { operation_id: string; otp: string; signatory_pan: string }
+  ) {
+    const url = `${API_BASE_URL}/api/v1/gst/filing/verify-evc/${companyId}/`;
+    const res = await api.post(url, payload, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async reconcileFilingOperation(companyId: string, operationId: string) {
+    const url = `${API_BASE_URL}/api/v1/gst/filing/reconcile/${companyId}/`;
+    const res = await api.post(url, { operation_id: operationId }, { headers: getHeaders(companyId) });
+    return res.data;
   }
 };
