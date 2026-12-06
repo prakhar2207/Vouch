@@ -397,3 +397,47 @@ class GSTRound26SandboxAdapterRESTTests(APITestCase):
             self.assertEqual(r_rec.data["operation"]["lifecycle_state"], "FILED")
             self.assertEqual(r_rec.data["operation"]["arn"], "AA0908268888888")
             self.assertTrue(GSTFilingRecord.objects.filter(company=self.company, return_type="GSTR1", return_period="082026", status="FILED", arn="AA0908268888888").exists())
+
+    @override_settings(SECURE_SSL_REDIRECT=False, GST_ENABLE_LIVE_EVC_FILING=True)
+    def test_reconcile_idempotent_and_stale_failed_cannot_overwrite_confirmed_arn(self):
+        class _StaleFailedAdapter:
+            def get_filing_status(self, **kwargs):
+                return {"status": "FAILED", "code": "STALE_ERR", "error": "Late failure"}
+
+        class _ExplodingStatusAdapter:
+            def get_filing_status(self, **kwargs):
+                raise ConnectionError("Temporary network glitch")
+
+        init = GSTReturnFilingService.initiate_filing(
+            self.company, self.reg, "GSTR3B", "082026", self.user, signatory_pan="ABCDE1234F", provider_adapter=_MockEVCProviderAdapter()
+        )
+        op_id = init["operation"]["id"]
+
+        # Timeout on verify -> RECONCILIATION_REQUIRED
+        to_res = GSTReturnFilingService.verify_evc_and_file(
+            self.company, op_id, "123456", "ABCDE1234F", self.user, provider_adapter=_MockEVCProviderAdapter(timeout_on_verify=True)
+        )
+        self.assertEqual(to_res["code"], "RECONCILIATION_REQUIRED")
+
+        # Network glitch during reconcile leaves RECONCILIATION_REQUIRED intact
+        err_rec = GSTReturnFilingService.reconcile_operation_status(
+            self.company, op_id, self.user, provider_adapter=_ExplodingStatusAdapter()
+        )
+        self.assertFalse(err_rec["success"])
+        self.assertEqual(err_rec["operation"]["lifecycle_state"], "RECONCILIATION_REQUIRED")
+
+        # Authoritative reconcile -> FILED with genuine ARN
+        ok_rec = GSTReturnFilingService.reconcile_operation_status(
+            self.company, op_id, self.user, provider_adapter=_MockEVCProviderAdapter(arn="AA0908264444444")
+        )
+        self.assertTrue(ok_rec["success"])
+        self.assertEqual(ok_rec["operation"]["lifecycle_state"], "FILED")
+        self.assertEqual(ok_rec["operation"]["arn"], "AA0908264444444")
+
+        # Late/stale FAILED response MUST NOT overwrite FILED or erase confirmed ARN
+        stale_rec = GSTReturnFilingService.reconcile_operation_status(
+            self.company, op_id, self.user, provider_adapter=_StaleFailedAdapter()
+        )
+        self.assertTrue(stale_rec["success"])
+        self.assertEqual(stale_rec["operation"]["lifecycle_state"], "FILED")
+        self.assertEqual(stale_rec["operation"]["arn"], "AA0908264444444")

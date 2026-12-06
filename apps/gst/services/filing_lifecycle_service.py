@@ -505,6 +505,15 @@ class GSTReturnFilingService:
             if not op:
                 return {"success": False, "status_code": 404, "code": "NOT_FOUND", "error": "Filing operation not found for this company."}
 
+            # Invariant: a confirmed FILED state and genuine ARN must NEVER be overwritten by a late/stale response.
+            if op.lifecycle_state == "FILED" and is_genuine_arn(op.arn):
+                return {
+                    "success": True,
+                    "status_code": 200,
+                    "operation": cls.serialize_operation(op),
+                    "message": "Filing operation is already authoritatively FILED.",
+                }
+
             if provider_adapter is None:
                 if bool(getattr(settings, "GST_ENABLE_LIVE_EVC_FILING", False)) and op.provider_operation_ref:
                     provider_adapter = SandboxEVCProviderAdapter(company=company, registration=op.gst_registration, user=user)
@@ -518,12 +527,36 @@ class GSTReturnFilingService:
                         "message": "Local status refreshed; live provider reconciliation requires GSP entitlement.",
                     }
 
-            prov_res = provider_adapter.get_filing_status(
-                gstin=op.gst_registration.gstin if op.gst_registration else "",
-                return_type=op.return_type,
-                return_period=op.return_period,
-                provider_operation_ref=op.provider_operation_ref,
-            )
+            try:
+                prov_res = provider_adapter.get_filing_status(
+                    gstin=op.gst_registration.gstin if op.gst_registration else "",
+                    return_type=op.return_type,
+                    return_period=op.return_period,
+                    provider_operation_ref=op.provider_operation_ref,
+                )
+            except Exception as exc:
+                op.last_reconciled_at = timezone.now()
+                op.error_code = "RECONCILIATION_ERROR"
+                op.error_message = str(exc)[:300]
+                op.save(update_fields=["last_reconciled_at", "error_code", "error_message", "updated_at"])
+                return {
+                    "success": False,
+                    "status_code": 502,
+                    "code": "RECONCILIATION_ERROR",
+                    "error": "Unable to reconcile status with GST gateway; retry later.",
+                    "operation": cls.serialize_operation(op),
+                }
+
+            if not isinstance(prov_res, dict):
+                op.last_reconciled_at = timezone.now()
+                op.save(update_fields=["last_reconciled_at", "updated_at"])
+                return {
+                    "success": False,
+                    "status_code": 502,
+                    "code": "MALFORMED_RESPONSE",
+                    "error": "Malformed status response from GST gateway.",
+                    "operation": cls.serialize_operation(op),
+                }
             now = timezone.now()
             op.last_reconciled_at = now
             arn = (prov_res.get("arn") or "").strip().upper()
