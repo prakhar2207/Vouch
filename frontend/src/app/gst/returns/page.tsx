@@ -85,6 +85,8 @@ export default function GSTReturnCenterPage() {
   const [maskedMobile, setMaskedMobile] = useState("");
   const [portalTxnId, setPortalTxnId] = useState("");
   const [authToken, setAuthToken] = useState<string | null>(null);
+  const [isPortalConnected, setIsPortalConnected] = useState(false);
+  const [portalExpiresAt, setPortalExpiresAt] = useState<string | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
   const [portalError, setPortalError] = useState<string | null>(null);
   const [uploadAck, setUploadAck] = useState<any>(null);
@@ -163,21 +165,37 @@ export default function GSTReturnCenterPage() {
       const headers = { "X-Company-ID": companyId };
 
       if (activeTab === "annual") {
-        const [g9Res, filingsRes] = await Promise.all([
+        const [g9Res, filingsRes, configRes] = await Promise.all([
           api.get(`/api/v1/gst/reports/gstr9/${companyId}/?year_code=${selectedYear}`, { headers }),
           api.get(`/api/v1/gst/returns/mark-filed/${companyId}/`, { headers }).catch(() => ({ data: { filings: [] } })),
+          api.get(`/api/v1/gst/config/${companyId}/`, { headers }).catch(() => null),
         ]);
         setGstr9Data(g9Res.data.data);
         setFilingRecords(filingsRes.data?.filings || []);
+        const cfg = configRes?.data?.config;
+        if (cfg) {
+          setIsPortalConnected(Boolean(cfg.is_portal_connected));
+          setPortalExpiresAt(cfg.token_expires_at || null);
+          if (cfg.portal_username) setTaxpayerUsername(cfg.portal_username);
+          if (cfg.gstin && !portalGstin) setPortalGstin(cfg.gstin);
+        }
       } else {
-        const [excRes, g3bRes, filingsRes] = await Promise.all([
+        const [excRes, g3bRes, filingsRes, configRes] = await Promise.all([
           api.get(`/api/v1/gst/returns/exceptions/${companyId}/?start_date=${startDate}&end_date=${endDate}`, { headers }),
           api.get(`/api/v1/gst/reports/gstr3b/${companyId}/?start_date=${startDate}&end_date=${endDate}`, { headers }),
           api.get(`/api/v1/gst/returns/mark-filed/${companyId}/`, { headers }).catch(() => ({ data: { filings: [] } })),
+          api.get(`/api/v1/gst/config/${companyId}/`, { headers }).catch(() => null),
         ]);
         setExceptionsData(excRes.data.data);
         setGstr3bData(g3bRes.data.data);
         setFilingRecords(filingsRes.data?.filings || []);
+        const cfg = configRes?.data?.config;
+        if (cfg) {
+          setIsPortalConnected(Boolean(cfg.is_portal_connected));
+          setPortalExpiresAt(cfg.token_expires_at || null);
+          if (cfg.portal_username) setTaxpayerUsername(cfg.portal_username);
+          if (cfg.gstin && !portalGstin) setPortalGstin(cfg.gstin);
+        }
       }
     } catch (err) {
       console.error(err);
@@ -247,16 +265,39 @@ export default function GSTReturnCenterPage() {
     }
   };
 
-  const handleOpenPortalModal = () => {
+  const handleOpenPortalModal = async () => {
     setPortalError(null);
-    setPortalGstin(activeCompany?.gstin || "09CIFPS1329P2ZL");
-    setTaxpayerUsername("srilekh_taxpayer");
-    if (authToken) {
-      setPortalStep("confirm");
-    } else {
-      setPortalStep("auth");
+    setPortalGstin(activeCompany?.gstin || portalGstin || "");
+    if (!taxpayerUsername) {
+      setTaxpayerUsername(activeCompany?.gstin || "");
     }
+    if (isPortalConnected || authToken) {
+      setPortalStep("confirm");
+      setShowPortalModal(true);
+      return;
+    }
+
+    // Re-check live portal session status from backend in case user connected in Settings
+    setPortalStep("auth");
     setShowPortalModal(true);
+    if (companyId) {
+      try {
+        const res = await api.get(`/api/v1/gst/config/${companyId}/`, {
+          headers: { "X-Company-ID": companyId },
+        });
+        const cfg = res.data?.config;
+        if (cfg) {
+          const connected = Boolean(cfg.is_portal_connected);
+          setIsPortalConnected(connected);
+          setPortalExpiresAt(cfg.token_expires_at || null);
+          if (cfg.portal_username) setTaxpayerUsername(cfg.portal_username);
+          if (cfg.gstin) setPortalGstin(cfg.gstin);
+          if (connected) {
+            setPortalStep("confirm");
+          }
+        }
+      } catch (_) {}
+    }
   };
 
   const handleRequestOTP = async () => {
@@ -305,7 +346,8 @@ export default function GSTReturnCenterPage() {
         { headers }
       );
       if (res.data.success) {
-        setAuthToken(res.data.auth_token);
+        setAuthToken(res.data.auth_token || "connected");
+        setIsPortalConnected(true);
         setPortalStep("confirm");
       } else {
         setPortalError(res.data.error || "Invalid OTP entered.");
@@ -329,6 +371,7 @@ export default function GSTReturnCenterPage() {
           company_id: companyId,
           start_date: startDate,
           end_date: endDate,
+          gstin: portalGstin || activeCompany?.gstin || undefined,
           auth_token: authToken,
         },
         { headers }
@@ -342,9 +385,19 @@ export default function GSTReturnCenterPage() {
           setFilingRecords(filingsRes.data?.filings || []);
         } catch (_) {}
       } else {
+        if (res.data?.code === "AUTHENTICATION_REQUIRED") {
+          setIsPortalConnected(false);
+          setAuthToken(null);
+          setPortalStep("auth");
+        }
         setPortalError(res.data.error || "GST Portal rejected the return batch.");
       }
     } catch (err: any) {
+      if (err.response?.data?.code === "AUTHENTICATION_REQUIRED") {
+        setIsPortalConnected(false);
+        setAuthToken(null);
+        setPortalStep("auth");
+      }
       setPortalError(err.response?.data?.error || "Network error uploading to GST Portal.");
     } finally {
       setPortalLoading(false);
@@ -1358,7 +1411,7 @@ export default function GSTReturnCenterPage() {
                 <div className={`p-2 rounded-lg text-center border ${
                   portalStep === "auth"
                     ? "bg-primary/10 border-primary text-primary"
-                    : "bg-muted/40 border-border text-muted-foreground"
+                    : "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
                 }`}>
                   1. Credentials
                 </div>
@@ -1494,6 +1547,26 @@ export default function GSTReturnCenterPage() {
               {/* Step 3: Confirm & Upload */}
               {portalStep === "confirm" && (
                 <div className="space-y-4 text-xs">
+                  <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-800 dark:text-emerald-300 rounded-xl flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <div>
+                        <div className="font-bold">GST Portal Session Active</div>
+                        <div className="text-[11px] opacity-90">
+                          Connected for GSTIN <span className="font-mono font-semibold">{portalGstin || activeCompany?.gstin}</span>
+                          {portalExpiresAt ? ` • Expires ${portalExpiresAt}` : ""}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPortalStep("auth")}
+                      className="text-[11px] font-semibold underline hover:opacity-80 cursor-pointer shrink-0"
+                    >
+                      Reconnect
+                    </button>
+                  </div>
+
                   <div className="p-4 bg-muted/40 border border-border rounded-xl space-y-2.5 font-mono">
                     <div className="flex justify-between text-muted-foreground font-sans text-xs">
                       <span>Filing Period:</span>
