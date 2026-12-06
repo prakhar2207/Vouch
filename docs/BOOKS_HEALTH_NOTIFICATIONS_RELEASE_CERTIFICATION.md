@@ -1,75 +1,59 @@
-# Books Health & Notifications Release Certification
+# Books Health & Notifications Release Certification — Round 2.3.1
 
-**Round 2.3 Verdict: NOT VERIFIED — GitHub Actions pending**
-**Source branch:** `fix/books-health`
-**Source SHA:** `81aa9d73380865ac67c47d355b5b11990b56edaa`
-**Target branch:** `main`
-**Target SHA:** `d0149d830881b17ecebe078691b6b6e63c62324d`
+**Decision:** NOT VERIFIED — local dependency and frontend checks pass; exact-head GitHub Actions remains pending.
+**Branch:** `codex/books-health-round2-3`
+**Baseline feature SHA:** `b021b34309538be45794081685b800e922eff81f`
+**Current base SHA observed:** `origin/main = 4dbac9d82c5b66b95d44f10de8d7667ea4400ccb`
+**Remediation SHA:** pending commit/push
 **Review date:** 2026-12-06
 
-## Branch and scope review
+## Scope and branch state
 
-The expected source commit exists. GitHub compares it against current main as 1 commit ahead and 9 behind, with merge base `3297ba6f075adef053aa44d07983597b84fcc1eb`. The one-commit source diff contains exactly:
+The original Round 2.3 feature head `b021b34` is now an ancestor of `origin/main`. The remote advanced to `4dbac9d` through a merge of PR #1 while this work was in progress; this task did not merge or modify `main`. The follow-up candidate is limited to a scoped frontend dependency override/lockfile update and four Round 2.3.1 reports. No GST, EVC/return filing, Razorpay/billing, EDI 2.2, or unrelated application changes are part of the remediation.
 
-1. `apps/notifications/services.py`
-2. `frontend/src/app/health/health-filters.test.ts`
-3. `frontend/src/app/health/health-filters.ts`
-4. `frontend/src/app/health/page.tsx`
-5. `frontend/src/components/NotificationBell.tsx`
+The original feature's category rules, request-generation protections, notification polling safeguards, and regression tests remain unchanged. Local frontend regression tests still pass with the tar override.
 
-The current local checkout is on `main` at `10c0acc10cd09a89186ca230914c58059ffd23b0` and has extensive unrelated staged/unstaged history and worktree edits, including billing and Round 2.2 changes. Those changes were not staged, committed, or pushed. A direct `git fetch` was blocked because the sandbox denies writing `.git/FETCH_HEAD`; GitHub API evidence was used for remote refs and checks.
+## Dependency security
 
-## Findings and remediation
+The prior audit reported one HIGH finding on `tar@7.5.24`, resolved transitively by dev-only `@capacitor/cli@8.6.3` (`tar ^7.5.3`). The matching official high advisory is [GHSA-72fp-85cc-g945 / CVE-2026-140241](https://github.com/advisories/GHSA-72fp-85cc-g945), affecting `>=7.5.22 <8.0.0`, fixed starting `8.0.0`. A package-scoped override selects `tar@8.1.3`. The CLI's `extract({file, cwd})` use is compatible with the upstream promise extraction API and is exercised by successful Android Capacitor sync.
 
-- Books Health primary category classification is based on backend category values, with duplicate overlays separate and unknown values retained under All.
-- The source page clears the prior report and aborts the prior fetch on company change, but lacks a generation fence for late report, diagnostic, preview, and company-list responses. **P2 remains open.**
-- Notification service delivery failures are logged without secret payloads; notification persistence is not rolled back when push is unavailable.
-- Backend notification queries remain user/company scoped. The source frontend adds company-aware navigation and toast dedupe, but polling is not response-scoped against company switch or component teardown. **P2 remains open.**
-- Web Push in this diff is best effort; durable retry/outbox/receipts and event dedupe are not added.
+- `npm ci`: PASS; 558 packages installed, zero npm-reported vulnerabilities.
+- `npm ls tar --all` / `npm explain tar`: PASS; exactly one tar, `8.1.3`, only under Capacitor CLI.
+- `npm audit --json`: PASS, zero vulnerabilities at all severities.
+- `npm audit --omit=dev`: PASS, zero production vulnerabilities.
+- No audit was disabled and no advisory was suppressed.
 
-## Verification
+See [dependency audit](BOOKS_HEALTH_ROUND_2_3_1_DEPENDENCY_AUDIT.md).
 
-| Gate | Evidence | Result |
-|---|---|---|
-| Source commit CI | [Run 47617876662](https://github.com/prakhar2207/Vouch/actions/runs/47617876662) | FAIL: `npm audit --omit=dev` fails on DOMPurify high advisories and nested minimatch high advisory. TypeScript, tests, Next build, and Android build are skipped. |
-| Backend PostgreSQL CI job | Same run, backend audit/PG18/Redis job | PASS; includes core tests, PostgreSQL 18 backup/restore, and Redis/Celery roundtrip. This is not focused evidence for the new frontend race cases. |
-| Vercel | [Vercel check](https://vercel.com/trail-blazer/vouch/nxiKXHhMW6rFsUFS8VoAtkck1B8p) | PASS |
-| Local frontend tests | 68 passed in the preceding workspace Round 2.2 session | Historical/local workspace evidence, not a clean source-commit run |
-| Local TypeScript | Passed in the preceding workspace Round 2.2 session | Historical/local workspace evidence, not a clean source-commit run |
-| Live integration and browser race flow | Not executed | NOT VERIFIED |
-| Production migration/deployment | None performed | NOT PERFORMED |
+## Books Health and Notifications verification
 
-The same dependency-audit failure recurs on the current target-main check [run 47630337196](https://github.com/prakhar2207/Vouch/actions/runs/47630337196). Its backend PostgreSQL job passed and frontend audit failed at the same step.
+The candidate retains backend-authoritative Books Health categories, separate duplicate overlays, visible-count filtering, and company-scoped response generation ownership. Notification behavior retains company-aware response protection, poll cleanup, unread consistency, and foreground toast deduplication.
 
-## Decision
+The complete frontend suite passed **76/76 tests in 11 suites**, including category/count/filter tests, late-company-response guard tests, error/loading ownership coverage, and notification poll deduplication. TypeScript and the Next production build also passed. Android Capacitor sync passed.
 
-**Do not merge or push to main.** The frontend CI gate fails, and the exact source code leaves the company-switch response race insufficiently verified. The five-file release does not meet the conditional authorization gates. No merge, push, deploy, or migration was performed.
+## CI and PostgreSQL
 
-The screenshot’s deployed browser requested the legacy path `/api/v1/upload/gstr1/1`, which is absent from the current source tree. Current main source uses `/api/v1/gst/portal/upload-gstr1/` and normalizes both YYYYMM and MMYYYY periods (commits `e41d51b` and `38109fb`). This path mismatch is consistent with an older frontend bundle. The screenshot therefore does not establish that the current source still has the month-format defect; refresh the deployed app and inspect the new request path before changing code.
+Original feature SHA `b021b34309538be45794081685b800e922eff81f` passed run [47662986454](https://github.com/prakhar2207/Vouch/actions/runs/47662986454) before this dependency-only remediation. Backend job `146124516959` and frontend/Android job `146124517231` succeeded, including PostgreSQL 18 verification and Android compile. That run does not certify the remediation SHA.
 
-## Round 2.3 release gate
+Backend source, migrations, test settings, database configuration, and the PostgreSQL workflow are unchanged by this patch, so the prior PostgreSQL evidence remains applicable to the unchanged backend as scoped by the request. A new workflow run is still mandatory for the final SHA, including dependency audit, tests, TypeScript, Next build, PostgreSQL, and Android tasks.
 
-**Current GitHub main at fetch/review:** `d0149d830881b17ecebe078691b6b6e63c62324d`
-**Reviewed source branch SHA:** `81aa9d73380865ac67c47d355b5b11990b56edaa`
-**Source/main merge base:** `3297ba6f075adef053aa44d07983597b84fcc1eb`
-**Remediation branch:** `codex/books-health-round2-3`
-**Code candidate SHA:** `86cb0494057c48d9ecce67532cc7ae21057ed29f`
+The workflow's push filters exclude `codex/**`; a Draft PR to `main` triggers the checks. The connected GitHub API previously returned HTTP 403 when asked to create/convert a PR. PR #1 has since been merged remotely; this task has not created a new PR. A new Draft PR and its exact-head checks remain outstanding.
 
-The candidate is based on latest main and contains the reviewed source commit plus tenant response-generation fixes, deterministic helper tests, and the compatible dependency lockfile patch. The primary `main` checkout's unrelated staged/unstaged work was not edited or staged. No billing/Razorpay or EDI Round 2.2 files are in the candidate. The final intended diff is 11 files: the original five source files, `frontend/src/context/CompanyContext.tsx`, `frontend/package-lock.json`, and four new async helper/test files under `frontend/src/lib/async/`.
+See [CI evidence](BOOKS_HEALTH_ROUND_2_3_1_CI_EVIDENCE.md).
+
+## Verification snapshot
 
 | Gate | Result |
 |---|---|
-| Reproduce exact audit on baseline | FAIL reproduced: vulnerable DOMPurify 3.4.17 and nested minimatch 11.0.8 |
-| `npm ci` on candidate lockfile | PASS |
-| `npm audit --omit=dev` on candidate | PASS: 0 vulnerabilities |
-| Full audit including dev dependencies | CONDITIONAL: one high tar advisory remains in dev-only `@capacitor/cli` dependency; patched major is outside parent `^7.5.3` range, not force-upgraded |
-| Focused frontend regressions | PASS: 22/22 |
-| Full frontend tests | PASS: 76/76 |
-| TypeScript | PASS: `npx tsc --noEmit --incremental false` |
-| Next production build | PASS; staging API URL; 61 static pages generated |
-| GitHub Actions on final candidate | NOT VERIFIED yet |
-| Vercel status on pushed head `0d1dc8c7f4ac104529714d0b7ce04f2d01f58840` | PASS: [deployment check](https://vercel.com/trail-blazer/vouch/AvrcBWjajomFxRp6J6iCZ1s1B4sE) |
-| PostgreSQL backend suite on final candidate | NOT VERIFIED yet; backend source change is unchanged from the previously passing source run, but latest-candidate CI is pending |
-| Production deployment/migration | NOT PERFORMED |
+| Dependency remediation and local full audit | PASS |
+| Frontend tests (76) | PASS |
+| TypeScript | PASS |
+| Next production build | PASS |
+| Capacitor Android sync | PASS |
+| Android Gradle compile on this Windows host | NOT VERIFIED (JDK unavailable) |
+| PostgreSQL for unchanged backend | PASS on prior exact feature head |
+| GitHub Actions on remediation SHA | NOT VERIFIED |
+| New Draft PR | NOT CREATED |
+| Merge/deploy/migration | NOT PERFORMED by this task |
 
-**Decision: NOT VERIFIED; do not merge or push to main yet.** Local required checks and the Vercel status pass. GitHub Actions and PostgreSQL verification for a PR head remain outstanding. The dev-only tar advisory is a recorded limitation. No production migration or data change was made.
+**Release status:** NOT VERIFIED. The branch is not yet cleared as READY FOR DRAFT PR REVIEW because exact-head GitHub Actions is outstanding. No merge, deployment, or production migration was performed.
