@@ -335,3 +335,20 @@ class EntitlementService:
         logger.info(f"Granted Enterprise subscription to company={company_id} until {period_end.isoformat()}")
         return sub
 
+    @classmethod
+    def revoke_to_non_subscriber(cls, company_id, reset_usage: bool = False) -> int:
+        """
+        Reverts a company workspace back to non-subscriber baseline ('free_tier' / Free Starter Access).
+        Removes subscription records without touching tenant accounting ledgers or vouchers.
+        """
+        with transaction.atomic():
+            _, deleted_details = Subscription.objects.filter(company_id=company_id).delete()
+            if reset_usage:
+                cls.reset_company_usage(company_id)
+        removed_count = int(deleted_details.get(Subscription._meta.label, 0))
+        logger.info(
+            f"Reverted company={company_id} to non-subscriber baseline "
+            f"(removed_subscriptions={removed_count}, reset_usage={reset_usage})"
+        )
+        return removed_count
+

@@ -638,6 +638,47 @@ class BillingAndSubscriptionTests(TestCase):
         self.assertEqual(new_count, 1)
         self.assertEqual(max_lim, 1000)
 
+    def test_revoke_subscription_restores_non_subscriber_baseline(self):
+        """Revoking subscription access reverts company cleanly to non-subscriber Free Starter baseline."""
+        from django.core.management import call_command
+        from io import StringIO
+
+        # 1. Grant Enterprise first
+        EntitlementService.grant_enterprise_subscription(
+            company_id=self.company.id,
+            user_id=self.user.id,
+            days=3650,
+            custom_limits={"ocr_fast_daily": 1000, "ocr_deep_daily": 200},
+        )
+        self.assertTrue(EntitlementService.get_company_entitlements(self.company.id)["has_active_subscription"])
+        self.assertTrue(EntitlementService.check_feature_access(self.company.id, "bi_cash_cycle"))
+
+        # 2. Revoke via management command (same path used for production company downgrade)
+        out = StringIO()
+        call_command("revoke_enterprise_access", company_id=str(self.company.id), stdout=out)
+        self.assertIn("Removed Subscriptions: 1", out.getvalue())
+
+        # 3. Verify non-subscriber state across service & API
+        self.assertIsNone(EntitlementService.get_company_subscription(self.company.id))
+        self.assertIsNone(EntitlementService.get_latest_company_subscription(self.company.id))
+
+        entitlements = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertFalse(entitlements["has_active_subscription"])
+        self.assertFalse(entitlements["has_paid_access"])
+        self.assertEqual(entitlements["access_state"], "free")
+        self.assertEqual(entitlements["plan_id"], "free_tier")
+        self.assertEqual(entitlements["limits"]["ocr_fast_daily"], 2)
+        self.assertEqual(entitlements["limits"]["ocr_deep_daily"], 0)
+        self.assertFalse(EntitlementService.check_feature_access(self.company.id, "bi_sales_forecast"))
+        self.assertFalse(EntitlementService.check_feature_access(self.company.id, "bi_cash_cycle"))
+
+        sub_res = self.client.get(reverse('billing-subscription') + f"?company_id={self.company.id}")
+        self.assertEqual(sub_res.status_code, status.HTTP_200_OK)
+        self.assertIsNone(sub_res.data["subscription"])
+        self.assertIsNone(sub_res.data["latest_subscription"])
+        self.assertEqual(sub_res.data["entitlements"]["plan_id"], "free_tier")
+        self.assertFalse(sub_res.data["entitlements"]["has_active_subscription"])
+
     # ==========================================
     # 10. Audit Regression & Security Integrity Suite
     # ==========================================
