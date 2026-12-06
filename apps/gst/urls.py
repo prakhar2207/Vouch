@@ -33,6 +33,7 @@ from .views import (
     GSTR1WorkspaceAPIView,
     GSTR1SubmitAPIView,
     GSTR3BWorkspaceAPIView,
+    GSTR3BDraftSaveAPIView,
     GSTR2BReconciliationAPIView,
     GSTR2BSyncFromSandboxAPIView,
     GSTR2BReviewRecordAPIView,
@@ -54,6 +55,11 @@ from .views import (
     GSTReconciliationManualMatchAPIView,
     GSTReportingAllocationListAPIView,
     GSTReportingReallocateAPIView,
+    GSTFilingCapabilitiesAPIView,
+    GSTFilingOperationsListAPIView,
+    GSTFilingInitiateAPIView,
+    GSTFilingVerifyEVCAPIView,
+    GSTFilingReconcileAPIView,
 )
 from .itc_views import (
     GSTR2BUploadView,
@@ -96,6 +102,7 @@ urlpatterns = [
 
     # 5. GSTR-3B Tax Summary Workspace
     path('returns/gstr3b/<uuid:company_id>/', GSTR3BWorkspaceAPIView.as_view(), name='gst_returns_gstr3b_workspace'),
+    path('returns/gstr3b/<uuid:company_id>/save-draft/', GSTR3BDraftSaveAPIView.as_view(), name='gst_returns_gstr3b_save_draft'),
     path('reports/gstr3b/<uuid:company_id>/', GSTR3BSummaryAPIView.as_view(), name='gstr3b_summary'),
     path('reports/gstr9/<uuid:company_id>/', GSTR9AnnualSummaryAPIView.as_view(), name='gstr9_annual_summary'),
 
@@ -159,4 +166,11 @@ urlpatterns = [
     # 11. GST Reporting Allocations & Reallocation Engine (Round 2.5)
     path('allocations/<uuid:company_id>/', GSTReportingAllocationListAPIView.as_view(), name='gst_allocations_list'),
     path('allocations/<uuid:company_id>/reallocate/', GSTReportingReallocateAPIView.as_view(), name='gst_allocations_reallocate'),
+
+    # 12. Round 2.6 Provider-Neutral Return Filing Lifecycle & EVC
+    path('filing/capabilities/<uuid:company_id>/', GSTFilingCapabilitiesAPIView.as_view(), name='gst_filing_capabilities'),
+    path('filing/operations/<uuid:company_id>/', GSTFilingOperationsListAPIView.as_view(), name='gst_filing_operations'),
+    path('filing/initiate/<uuid:company_id>/', GSTFilingInitiateAPIView.as_view(), name='gst_filing_initiate'),
+    path('filing/verify-evc/<uuid:company_id>/', GSTFilingVerifyEVCAPIView.as_view(), name='gst_filing_verify_evc'),
+    path('filing/reconcile/<uuid:company_id>/', GSTFilingReconcileAPIView.as_view(), name='gst_filing_reconcile'),
 ]

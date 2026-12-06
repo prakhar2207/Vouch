@@ -259,20 +259,22 @@ class GSTReturnsService:
                     }
                 })
 
-                # HSN Summary aggregation (Table 12)
-                hsn_code = (itm.hsn_code or (itm.product.hsn_code if itm.product else '') or '9999').strip()
-                hsn_key = f"{hsn_code}_{rate}"
-                hsn_entry = hsn_summary_map[hsn_key]
-                hsn_entry["hsn_sc"] = hsn_code
-                hsn_entry["desc"] = (itm.product.name if itm.product else "Goods/Services")[:30]
-                hsn_entry["uqc"] = getattr(itm.product, 'unit', 'OTH') if itm.product else 'OTH'
-                hsn_entry["qty"] += Decimal(str(itm.quantity or '0.00'))
-                hsn_entry["val"] += quantize_amount(itm.total_amount)
-                hsn_entry["txval"] += taxable
-                hsn_entry["iamt"] += igst
-                hsn_entry["camt"] += cgst
-                hsn_entry["samt"] += sgst
-                hsn_entry["csamt"] += cess
+                # HSN Summary aggregation (Table 12) - credit notes reduce net HSN totals; skip tax-free commercial credit notes
+                if not (v.voucher_type == 'CREDIT_NOTE' and rate == Decimal('0.00')):
+                    hsn_sign = Decimal('-1.00') if v.voucher_type == 'CREDIT_NOTE' else Decimal('1.00')
+                    hsn_code = (itm.hsn_code or (itm.product.hsn_code if itm.product else '') or '9999').strip()
+                    hsn_key = f"{hsn_code}_{rate}"
+                    hsn_entry = hsn_summary_map[hsn_key]
+                    hsn_entry["hsn_sc"] = hsn_code
+                    hsn_entry["desc"] = (itm.product.name if itm.product else "Goods/Services")[:30]
+                    hsn_entry["uqc"] = getattr(itm.product, 'unit', 'OTH') if itm.product else 'OTH'
+                    hsn_entry["qty"] += hsn_sign * Decimal(str(itm.quantity or '0.00'))
+                    hsn_entry["val"] += hsn_sign * quantize_amount(itm.total_amount)
+                    hsn_entry["txval"] += hsn_sign * taxable
+                    hsn_entry["iamt"] += hsn_sign * igst
+                    hsn_entry["camt"] += hsn_sign * cgst
+                    hsn_entry["samt"] += hsn_sign * sgst
+                    hsn_entry["csamt"] += hsn_sign * cess
 
             # Table 8: Nil-rated or exempt tracking across 4 statutory categories
             if not voucher_has_tax and voucher_total > 0:
@@ -905,7 +907,10 @@ class GSTReturnsService:
         sales_data = cls.prepare_gstr1(company, registration, return_period)
         s_summary = sales_data["summary"]
 
-        outward_taxable = Decimal(str(s_summary["total_taxable_value"]))
+        nil_items = sales_data.get("official_gstr1_json", {}).get("nil", {}).get("inv", [])
+        nil_amt = sum(Decimal(str(x.get("nil_amt", 0))) for x in nil_items)
+        expt_amt = sum(Decimal(str(x.get("expt_amt", 0))) for x in nil_items)
+        outward_taxable = max(Decimal('0.00'), Decimal(str(s_summary["total_taxable_value"])) - nil_amt - expt_amt)
         outward_igst = Decimal(str(s_summary["total_igst"]))
         outward_cgst = Decimal(str(s_summary["total_cgst"]))
         outward_sgst = Decimal(str(s_summary["total_sgst"]))
@@ -1206,8 +1211,8 @@ class GSTReturnsService:
                 "igst": float(interstate_unreg_igst),
                 "details": unreg_details
             },
-            "supplies_to_composition": {"taxable_value": 0.00, "igst": 0.00},
-            "supplies_to_uin": {"taxable_value": 0.00, "igst": 0.00}
+            "supplies_to_composition": {"taxable_value": 0.00, "igst": 0.00, "details": []},
+            "supplies_to_uin": {"taxable_value": 0.00, "igst": 0.00, "details": []}
         }
 
         table_4_itc = {
@@ -1321,19 +1326,36 @@ class GSTReturnsService:
             table_5=table_5
         )
 
-        filing_record = GSTFilingRecord.objects.filter(
+        filing_qs = GSTFilingRecord.objects.filter(
             company=company,
             return_type='GSTR3B',
             return_period=period_code
-        ).first()
+        )
+        if registration is not None:
+            filing_qs = filing_qs.filter(gst_registration=registration)
+        else:
+            filing_qs = filing_qs.filter(gst_registration__isnull=True)
+        filing_record = filing_qs.first()
+
+        table_3_1_1 = {
+            "eco_supplies_9_5": {"taxable_value": 0.00, "igst": 0.00, "cgst": 0.00, "sgst": 0.00, "cess": 0.00},
+            "supplies_through_eco": {"taxable_value": 0.00},
+        }
+        table_5_1 = {
+            "interest": {"igst": 0.00, "cgst": 0.00, "sgst": 0.00, "cess": 0.00},
+            "late_fee": {"cgst": 0.00, "sgst": 0.00},
+        }
 
         return {
             "period": period_code,
             "financial_year": fy,
+            "gstin": supplier_gstin,
             "table_3_1": table_3_1,
+            "table_3_1_1": table_3_1_1,
             "table_3_2": table_3_2,
             "table_4_itc": table_4_itc,
             "table_5": table_5,
+            "table_5_1": table_5_1,
             "rule88a_setoff": setoff_result,
             "ledger_reconciliation": ledger_recon,
             "tax_payable": net_cash_summary,
@@ -1357,7 +1379,9 @@ class GSTReturnsService:
         table_3_1: Dict[str, Any],
         inter_unreg_map: Dict[str, Dict[str, Decimal]],
         table_4_itc: Dict[str, Any],
-        table_5: Dict[str, Any]
+        table_5: Dict[str, Any],
+        table_3_1_1: Optional[Dict[str, Any]] = None,
+        table_3_2: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Builds official GSTR-3B offline utility JSON compliant with GSTN Schema v1.4.
@@ -1385,11 +1409,46 @@ class GSTReturnsService:
 
         itc_avl = table_4_itc.get("itc_available", {})
         itc_rev = table_4_itc.get("itc_reversed", {})
+        itc_rev_rule = itc_rev.get("as_per_rules_38_42_43_sec_17_5") or itc_rev.get("as_per_rules_42_43") or {}
         itc_net = table_4_itc.get("net_itc_available", {})
         itc_inelg = table_4_itc.get("itc_ineligible", {})
 
         inward_nil = table_5.get("inward_nil_exempt", {})
         non_gst_inward = table_5.get("non_gst_inward", {})
+
+        t311 = table_3_1_1 or {}
+        eco_9_5 = t311.get("eco_supplies_9_5", {})
+        eco_reg = t311.get("supplies_through_eco") or t311.get("registered_supplies_via_eco") or {}
+
+        t32 = table_3_2 or {}
+
+        def _build_32_details(bucket_key: str) -> List[Dict[str, Any]]:
+            bucket = t32.get(bucket_key, {}) if isinstance(t32, dict) else {}
+            details = bucket.get("details") or []
+            if details:
+                return [
+                    {
+                        "pos": str(item.get("pos", "00")).zfill(2),
+                        "txval": float(item.get("txval", 0.0) or 0.0),
+                        "iamt": float(item.get("iamt", 0.0) or 0.0),
+                    }
+                    for item in details
+                    if isinstance(item, dict) and (float(item.get("txval", 0.0) or 0.0) > 0 or float(item.get("iamt", 0.0) or 0.0) > 0)
+                ]
+            txval = float(bucket.get("taxable_value", 0.0) or 0.0)
+            iamt = float(bucket.get("igst", 0.0) or 0.0)
+            if txval > 0 or iamt > 0:
+                return [{"pos": "00", "txval": txval, "iamt": iamt}]
+            return []
+
+        comp_details = _build_32_details("supplies_to_composition")
+        uin_details = _build_32_details("supplies_to_uin")
+        if not unreg_details and isinstance(t32.get("supplies_to_unregistered"), dict):
+            unreg_bucket = t32["supplies_to_unregistered"]
+            u_txval = float(unreg_bucket.get("taxable_value", 0.0) or 0.0)
+            u_iamt = float(unreg_bucket.get("igst", 0.0) or 0.0)
+            if u_txval > 0 or u_iamt > 0:
+                unreg_details = [{"pos": "00", "txval": u_txval, "iamt": u_iamt}]
 
         return {
             "gstin": gstin,
@@ -1423,10 +1482,22 @@ class GSTReturnsService:
                     "txval": float(nongst.get("taxable_value", 0.0))
                 }
             },
+            "eco_dtls": {
+                "eco_sup": {
+                    "txval": float(eco_9_5.get("taxable_value", 0.0)),
+                    "iamt": float(eco_9_5.get("igst", 0.0)),
+                    "camt": float(eco_9_5.get("cgst", 0.0)),
+                    "samt": float(eco_9_5.get("sgst", 0.0)),
+                    "csamt": float(eco_9_5.get("cess", 0.0)),
+                },
+                "eco_reg_sup": {
+                    "txval": float(eco_reg.get("taxable_value", 0.0)),
+                },
+            },
             "inter_sup": {
                 "unreg_details": unreg_details,
-                "comp_details": [],
-                "uin_details": []
+                "comp_details": comp_details,
+                "uin_details": uin_details
             },
             "itc_elg": {
                 "itc_avl": {
@@ -1460,10 +1531,10 @@ class GSTReturnsService:
                 },
                 "itc_rev": {
                     "rule42_43": {
-                        "iamt": float(itc_rev.get("as_per_rules_42_43", {}).get("igst", 0.0)),
-                        "camt": float(itc_rev.get("as_per_rules_42_43", {}).get("cgst", 0.0)),
-                        "samt": float(itc_rev.get("as_per_rules_42_43", {}).get("sgst", 0.0)),
-                        "csamt": float(itc_rev.get("as_per_rules_42_43", {}).get("cess", 0.0))
+                        "iamt": float(itc_rev_rule.get("igst", 0.0)),
+                        "camt": float(itc_rev_rule.get("cgst", 0.0)),
+                        "samt": float(itc_rev_rule.get("sgst", 0.0)),
+                        "csamt": float(itc_rev_rule.get("cess", 0.0))
                     },
                     "others": {
                         "iamt": float(itc_rev.get("others", {}).get("igst", 0.0)),
@@ -1562,3 +1633,272 @@ class GSTReturnsService:
             }
         )
         return filing
+
+    @classmethod
+    def apply_gstr3b_overrides(
+        cls,
+        baseline: Dict[str, Any],
+        overrides: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Applies validated user-edited overrides on top of the calculated GSTR-3B baseline,
+        recalculates Table 4 Net ITC, Rule 88A waterfall set-off, Table 6 cash liability
+        (including RCM, ECO 9(5), and Table 5.1 interest/late fee), and rebuilds official_gstr3b_json.
+        """
+        import copy
+        from django.core.exceptions import ValidationError
+
+        effective = copy.deepcopy(baseline)
+        ovr = overrides or {}
+        if not isinstance(ovr, dict):
+            raise ValidationError("GSTR-3B overrides must be a JSON object.")
+
+        allowed_sections = {"table_3_1", "table_3_1_1", "table_3_2", "table_4_itc", "table_5", "table_5_1"}
+        unknown_sections = [str(k) for k in ovr.keys() if k not in allowed_sections]
+        if unknown_sections:
+            raise ValidationError(f"Unsupported GSTR-3B override section(s): {', '.join(sorted(unknown_sections))}")
+
+        validation_errors: List[Dict[str, str]] = []
+        validation_warnings: List[Dict[str, str]] = []
+
+        def _dec(val: Any, field_path: str) -> Decimal:
+            try:
+                d = quantize_amount(Decimal(str(val)))
+            except Exception:
+                raise ValidationError(f"Invalid numeric value for '{field_path}': {val}")
+            if d < Decimal('0.00'):
+                raise ValidationError(f"Negative value is not permitted for '{field_path}': {d}")
+            return d
+
+        def _merge_section(target: Dict[str, Any], patch: Any, prefix: str):
+            if not isinstance(patch, dict):
+                raise ValidationError(f"Override section '{prefix}' must be a JSON object.")
+            for k, v in patch.items():
+                if k not in target:
+                    raise ValidationError(f"Unsupported GSTR-3B override field '{prefix}.{k}'.")
+                if isinstance(target[k], dict):
+                    if not isinstance(v, dict):
+                        raise ValidationError(f"Override field '{prefix}.{k}' must be a JSON object.")
+                    _merge_section(target[k], v, f"{prefix}.{k}")
+                elif isinstance(target[k], list):
+                    if not isinstance(v, list):
+                        raise ValidationError(f"Override field '{prefix}.{k}' must be a list.")
+                    cleaned_items = []
+                    for idx, item in enumerate(v):
+                        if not isinstance(item, dict):
+                            raise ValidationError(f"Item {idx} in '{prefix}.{k}' must be a JSON object.")
+                        pos_raw = str(item.get("pos", "")).strip()
+                        if not pos_raw:
+                            raise ValidationError(f"Item {idx} in '{prefix}.{k}' is missing 'pos'.")
+                        cleaned_items.append({
+                            "pos": pos_raw.zfill(2),
+                            "txval": float(_dec(item.get("txval", 0), f"{prefix}.{k}[{idx}].txval")),
+                            "iamt": float(_dec(item.get("iamt", 0), f"{prefix}.{k}[{idx}].iamt")),
+                        })
+                    target[k] = cleaned_items
+                elif isinstance(target[k], (int, float)):
+                    target[k] = float(_dec(v, f"{prefix}.{k}"))
+                else:
+                    raise ValidationError(f"Field '{prefix}.{k}' is not editable.")
+
+        for sec_key in ("table_3_1", "table_3_1_1", "table_3_2", "table_4_itc", "table_5", "table_5_1"):
+            if sec_key in ovr:
+                if not isinstance(ovr[sec_key], dict):
+                    raise ValidationError(f"Override section '{sec_key}' must be a JSON object.")
+                if sec_key not in effective or not isinstance(effective[sec_key], dict):
+                    effective[sec_key] = {}
+                _merge_section(effective[sec_key], ovr[sec_key], sec_key)
+
+        t31 = effective.get("table_3_1", {})
+        t311 = effective.get("table_3_1_1", {})
+        t32 = effective.get("table_3_2", {})
+        t4 = effective.get("table_4_itc", {})
+        t5 = effective.get("table_5", {})
+        t51 = effective.get("table_5_1", {})
+
+        # Recompute Table 4 Net ITC = 4(A) available - 4(B) reversed
+        itc_avl = t4.get("itc_available", {})
+        itc_rev = t4.get("itc_reversed", {})
+        net_igst = Decimal('0.00')
+        net_cgst = Decimal('0.00')
+        net_sgst = Decimal('0.00')
+        net_cess = Decimal('0.00')
+        for bucket in ("import_goods", "import_services", "inward_rcm", "inward_isd", "all_other_itc"):
+            b = itc_avl.get(bucket, {})
+            net_igst += _dec(b.get("igst", 0), f"table_4_itc.itc_available.{bucket}.igst")
+            net_cgst += _dec(b.get("cgst", 0), f"table_4_itc.itc_available.{bucket}.cgst")
+            net_sgst += _dec(b.get("sgst", 0), f"table_4_itc.itc_available.{bucket}.sgst")
+            net_cess += _dec(b.get("cess", 0), f"table_4_itc.itc_available.{bucket}.cess")
+
+        rev_igst = Decimal('0.00')
+        rev_cgst = Decimal('0.00')
+        rev_sgst = Decimal('0.00')
+        rev_cess = Decimal('0.00')
+        for rbucket in ("as_per_rules_38_42_43_sec_17_5", "others"):
+            rb = itc_rev.get(rbucket, {})
+            rev_igst += _dec(rb.get("igst", 0), f"table_4_itc.itc_reversed.{rbucket}.igst")
+            rev_cgst += _dec(rb.get("cgst", 0), f"table_4_itc.itc_reversed.{rbucket}.cgst")
+            rev_sgst += _dec(rb.get("sgst", 0), f"table_4_itc.itc_reversed.{rbucket}.sgst")
+            rev_cess += _dec(rb.get("cess", 0), f"table_4_itc.itc_reversed.{rbucket}.cess")
+
+        if rev_igst > net_igst or rev_cgst > net_cgst or rev_sgst > net_sgst or rev_cess > net_cess:
+            validation_warnings.append({
+                "code": "REVERSAL_EXCEEDS_ITC",
+                "message": "ITC reversal in Table 4(B) exceeds gross ITC available in Table 4(A); net ITC floored at ₹0.00 for set-off."
+            })
+
+        eff_itc_igst = max(Decimal('0.00'), net_igst - rev_igst)
+        eff_itc_cgst = max(Decimal('0.00'), net_cgst - rev_cgst)
+        eff_itc_sgst = max(Decimal('0.00'), net_sgst - rev_sgst)
+        eff_itc_cess = max(Decimal('0.00'), net_cess - rev_cess)
+
+        t4["net_itc_available"] = {
+            "igst": float(eff_itc_igst),
+            "cgst": float(eff_itc_cgst),
+            "sgst": float(eff_itc_sgst),
+            "cess": float(eff_itc_cess),
+            "total": float(eff_itc_igst + eff_itc_cgst + eff_itc_sgst + eff_itc_cess),
+        }
+        if isinstance(itc_rev, dict) and isinstance(itc_rev.get("as_per_rules_38_42_43_sec_17_5"), dict):
+            itc_rev["as_per_rules_42_43"] = dict(itc_rev["as_per_rules_38_42_43_sec_17_5"])
+
+        # Outward tax (3.1(a) + 3.1(b) + 3.1.1(ii) registered person supplies via ECO)
+        out_a = t31.get("outward_taxable_supplies", {})
+        out_b = t31.get("zero_rated_supplies", {})
+        rcm_d = t31.get("inward_rcm_supplies", {})
+        eco_9_5 = t311.get("eco_supplies_9_5", {})
+
+        # Validate CGST == SGST consistency on outward & RCM lines
+        for label, row in [("Table 3.1(a)", out_a), ("Table 3.1(d) RCM", rcm_d), ("Table 3.1.1(i) ECO 9(5)", eco_9_5)]:
+            c_amt = _dec(row.get("cgst", 0), label)
+            s_amt = _dec(row.get("sgst", 0), label)
+            if abs(c_amt - s_amt) > Decimal('0.05'):
+                validation_warnings.append({
+                    "code": "CGST_SGST_MISMATCH",
+                    "message": f"{label}: CGST (₹{c_amt}) and SGST (₹{s_amt}) differ by more than ₹0.05."
+                })
+
+        outward_tax_dict = {
+            "igst": _dec(out_a.get("igst", 0), "out_a.igst") + _dec(out_b.get("igst", 0), "out_b.igst"),
+            "cgst": _dec(out_a.get("cgst", 0), "out_a.cgst"),
+            "sgst": _dec(out_a.get("sgst", 0), "out_a.sgst"),
+            "cess": _dec(out_a.get("cess", 0), "out_a.cess") + _dec(out_b.get("cess", 0), "out_b.cess"),
+        }
+        itc_dict = {
+            "igst": eff_itc_igst,
+            "cgst": eff_itc_cgst,
+            "sgst": eff_itc_sgst,
+            "cess": eff_itc_cess,
+        }
+        setoff_result = cls.calculate_rule88a_setoff(outward_tax_dict, itc_dict)
+
+        outward_cash_igst = Decimal(str(setoff_result["net_cash_payable"]["igst"]))
+        outward_cash_cgst = Decimal(str(setoff_result["net_cash_payable"]["cgst"]))
+        outward_cash_sgst = Decimal(str(setoff_result["net_cash_payable"]["sgst"]))
+        outward_cash_cess = Decimal(str(setoff_result["net_cash_payable"]["cess"]))
+
+        rcm_igst = _dec(rcm_d.get("igst", 0), "rcm.igst")
+        rcm_cgst = _dec(rcm_d.get("cgst", 0), "rcm.cgst")
+        rcm_sgst = _dec(rcm_d.get("sgst", 0), "rcm.sgst")
+        rcm_cess = _dec(rcm_d.get("cess", 0), "rcm.cess")
+
+        eco_igst = _dec(eco_9_5.get("igst", 0), "eco.igst")
+        eco_cgst = _dec(eco_9_5.get("cgst", 0), "eco.cgst")
+        eco_sgst = _dec(eco_9_5.get("sgst", 0), "eco.sgst")
+        eco_cess = _dec(eco_9_5.get("cess", 0), "eco.cess")
+
+        intr = t51.get("interest", {})
+        lfee = t51.get("late_fee", {})
+        intr_igst = _dec(intr.get("igst", 0), "table_5_1.interest.igst")
+        intr_cgst = _dec(intr.get("cgst", 0), "table_5_1.interest.cgst")
+        intr_sgst = _dec(intr.get("sgst", 0), "table_5_1.interest.sgst")
+        intr_cess = _dec(intr.get("cess", 0), "table_5_1.interest.cess")
+        lfee_cgst = _dec(lfee.get("cgst", 0), "table_5_1.late_fee.cgst")
+        lfee_sgst = _dec(lfee.get("sgst", 0), "table_5_1.late_fee.sgst")
+
+        tot_cash_igst = outward_cash_igst + rcm_igst + eco_igst + intr_igst
+        tot_cash_cgst = outward_cash_cgst + rcm_cgst + eco_cgst + intr_cgst + lfee_cgst
+        tot_cash_sgst = outward_cash_sgst + rcm_sgst + eco_sgst + intr_sgst + lfee_sgst
+        tot_cash_cess = outward_cash_cess + rcm_cess + eco_cess + intr_cess
+        tot_cash = tot_cash_igst + tot_cash_cgst + tot_cash_sgst + tot_cash_cess
+
+        effective["rule88a_setoff"] = setoff_result
+        effective["tax_payable"] = {
+            "igst": float(tot_cash_igst),
+            "cgst": float(tot_cash_cgst),
+            "sgst": float(tot_cash_sgst),
+            "cess": float(tot_cash_cess),
+            "total": float(tot_cash),
+            "total_net_payable": float(tot_cash),
+            "breakdown": {
+                "outward_tax_cash": {
+                    "igst": float(outward_cash_igst),
+                    "cgst": float(outward_cash_cgst),
+                    "sgst": float(outward_cash_sgst),
+                    "cess": float(outward_cash_cess),
+                },
+                "rcm_cash_liability": {
+                    "igst": float(rcm_igst),
+                    "cgst": float(rcm_cgst),
+                    "sgst": float(rcm_sgst),
+                    "cess": float(rcm_cess),
+                    "total": float(rcm_igst + rcm_cgst + rcm_sgst + rcm_cess),
+                },
+                "eco_9_5_cash_liability": {
+                    "igst": float(eco_igst),
+                    "cgst": float(eco_cgst),
+                    "sgst": float(eco_sgst),
+                    "cess": float(eco_cess),
+                    "total": float(eco_igst + eco_cgst + eco_sgst + eco_cess),
+                },
+                "interest_and_late_fee": {
+                    "igst": float(intr_igst),
+                    "cgst": float(intr_cgst + lfee_cgst),
+                    "sgst": float(intr_sgst + lfee_sgst),
+                    "cess": float(intr_cess),
+                    "total": float(intr_igst + intr_cgst + intr_sgst + intr_cess + lfee_cgst + lfee_sgst),
+                },
+            },
+        }
+
+        # Rebuild official GSTR-3B JSON from effective values
+        unreg_details = (t32.get("supplies_to_unregistered") or {}).get("details", [])
+        inter_unreg_map = {
+            str(item.get("pos", "00")).zfill(2): {
+                "txval": Decimal(str(item.get("txval", 0) or 0)),
+                "iamt": Decimal(str(item.get("iamt", 0) or 0)),
+            }
+            for item in unreg_details if isinstance(item, dict)
+        }
+        official_json = cls.build_official_gstr3b_json(
+            gstin=effective.get("gstin") or "URP",
+            period_code=effective.get("period") or "",
+            table_3_1=t31,
+            inter_unreg_map=inter_unreg_map,
+            table_4_itc=t4,
+            table_5=t5,
+            table_3_1_1=t311,
+            table_3_2=t32,
+        )
+        official_json["intr_ltfee"] = {
+            "intr_details": {
+                "iamt": float(intr_igst),
+                "camt": float(intr_cgst),
+                "samt": float(intr_sgst),
+                "csamt": float(intr_cess),
+            },
+            "ltfee_details": {
+                "camt": float(lfee_cgst),
+                "samt": float(lfee_sgst),
+            },
+        }
+        effective["official_gstr3b_json"] = official_json
+
+        return {
+            "effective": effective,
+            "validation": {
+                "errors": validation_errors,
+                "warnings": validation_warnings,
+                "is_valid": len(validation_errors) == 0,
+            },
+        }

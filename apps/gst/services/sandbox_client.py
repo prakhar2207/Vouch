@@ -833,3 +833,58 @@ class SandboxGSTClient:
             user=user,
             allow_retries=True
         )
+
+    # ==========================================
+    # 7. ROUND 2.6 EVC OTP & RETURN FILING (GATED)
+    # ==========================================
+    def request_evc_otp(
+        self,
+        return_type: str,
+        signatory_pan: str,
+        session_token: Optional[str] = None,
+        user: Any = None,
+    ) -> Dict[str, Any]:
+        """
+        Triggers EVC OTP to the authorized signatory's registered mobile/email:
+        POST /gst/compliance/tax-payer/evc/otp?gstr=gstr-1|gstr-3b
+        """
+        gstr_param = "gstr-1" if return_type == "GSTR1" else "gstr-3b"
+        return self.execute_request(
+            method='POST',
+            path='/gst/compliance/tax-payer/evc/otp',
+            params={"gstr": gstr_param},
+            payload={"pan": (signatory_pan or "").strip().upper()},
+            custom_session_token=session_token,
+            action='GSTR1_SUBMIT' if return_type == "GSTR1" else 'GSTR3B_SUBMIT',
+            user=user,
+            allow_retries=False,
+        )
+
+    def file_return_with_evc(
+        self,
+        return_type: str,
+        year: str,
+        month: str,
+        signatory_pan: str,
+        otp: str,
+        payload: Optional[Dict[str, Any]] = None,
+        session_token: Optional[str] = None,
+        user: Any = None,
+    ) -> Dict[str, Any]:
+        """
+        Submits final return filing with taxpayer-entered EVC OTP:
+        - GSTR-1:  POST /gst/compliance/tax-payer/gstrs/gstr-1/{year}/{month}/file?pan=...&otp=...
+        - GSTR-3B: POST /gst/compliance/tax-payer/gstrs/gstr-3b/{year}/{month}/file?pan=...&otp=...
+        NOTE: `execute_request` uses `redact_sensitive_payload` so `otp` is never persisted in logs.
+        """
+        gstr_path = "gstr-1" if return_type == "GSTR1" else "gstr-3b"
+        return self.execute_request(
+            method='POST',
+            path=f'/gst/compliance/tax-payer/gstrs/{gstr_path}/{year}/{month}/file',
+            params={"pan": (signatory_pan or "").strip().upper(), "otp": (otp or "").strip()},
+            payload=payload or {},
+            custom_session_token=session_token,
+            action='GSTR1_SUBMIT' if return_type == "GSTR1" else 'GSTR3B_SUBMIT',
+            user=user,
+            allow_retries=False,
+        )
