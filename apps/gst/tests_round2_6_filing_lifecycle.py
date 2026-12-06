@@ -278,3 +278,57 @@ class GSTRound26PostgresConcurrencyTests(TransactionTestCase):
         statuses = sorted([results[0]["status_code"], results[1]["status_code"]])
         self.assertEqual(statuses, [200, 409])
         self.assertEqual(GSTFilingOperation.objects.filter(company=self.company, lifecycle_state="FILED").count(), 1)
+
+
+class GSTRound26SandboxAdapterRESTTests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(email="r26rest@apexbelting.demo", password="Password123!")
+        self.company, _ = Company.objects.get_or_create(
+            id=uuid.UUID(SANDBOX_COMPANY_ID),
+            defaults={
+                "name": "Apex Belting & Industrial Store (Demo)",
+                "legal_name": "Apex Belting & Industrial Store (Demo)",
+                "gstin": "09AAACA1234A1Z5",
+                "state_code": "09",
+            },
+        )
+        UserCompany.objects.get_or_create(user=self.user, company=self.company, defaults={"role": "OWNER"})
+        self.reg = GSTRegistration.objects.create(
+            company=self.company, gstin="09AAACA1234A1Z5", legal_name="Apex UP",
+            state_code="09", state_name="Uttar Pradesh", taxpayer_type="REGULAR", status="ACTIVE", is_primary=True,
+        )
+        self.client.force_authenticate(user=self.user)
+
+    @override_settings(SECURE_SSL_REDIRECT=False, GST_ENABLE_LIVE_EVC_FILING=True)
+    def test_rest_initiate_and_verify_evc_via_sandbox_adapter(self):
+        from unittest.mock import patch
+
+        mock_sess = {"gstin": "09AAACA1234A1Z5", "registration": self.reg, "auth_token": "tok-live-123", "is_expired": False, "error_code": None}
+
+        def fake_execute_request(self_client, method, path, **kwargs):
+            if path.endswith("/evc/otp"):
+                return {"success": True, "data": {"reference_id": "REF-EVC-1", "txn": "TXN-1", "expires_in": 600}}
+            if path.endswith("/file"):
+                return {"success": True, "data": {"arn": "AA0908265555555"}}
+            return {"success": False, "error": "unexpected path"}
+
+        with patch("apps.gst.services.gst_sandbox_service.GSTPortalService.get_session_info", return_value=mock_sess), \
+             patch("apps.gst.services.sandbox_client.SandboxGSTClient.is_configured", return_value=True), \
+             patch("apps.gst.services.sandbox_client.SandboxGSTClient.execute_request", autospec=True, side_effect=fake_execute_request):
+            r_init = self.client.post(
+                f"/api/v1/gst/filing/initiate/{self.company.id}/",
+                {"return_type": "GSTR3B", "period": "082026", "registration_id": str(self.reg.id), "signatory_pan": "ABCDE1234F"},
+                format="json",
+            )
+            self.assertEqual(r_init.status_code, 200)
+            self.assertEqual(r_init.data["operation"]["lifecycle_state"], "AWAITING_EVC_OR_DSC")
+            op_id = r_init.data["operation"]["id"]
+
+            r_verify = self.client.post(
+                f"/api/v1/gst/filing/verify-evc/{self.company.id}/",
+                {"operation_id": op_id, "otp": "654321", "signatory_pan": "ABCDE1234F"},
+                format="json",
+            )
+            self.assertEqual(r_verify.status_code, 200)
+            self.assertEqual(r_verify.data["operation"]["lifecycle_state"], "FILED")
+            self.assertEqual(r_verify.data["operation"]["arn"], "AA0908265555555")

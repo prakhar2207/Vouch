@@ -32,6 +32,82 @@ def is_genuine_arn(arn: Optional[str]) -> bool:
     return bool(ARN_PATTERN.match(val))
 
 
+class SandboxEVCProviderAdapter:
+    """
+    Production/Staging adapter bridging GSTReturnFilingService to SandboxGSTClient
+    when GST_ENABLE_LIVE_EVC_FILING=True and an active taxpayer portal session exists.
+    """
+
+    def __init__(self, company: Company, registration: Optional[GSTRegistration] = None, user: Any = None):
+        self.company = company
+        self.registration = registration
+        self.user = user
+
+    def _get_client_and_token(self):
+        from apps.gst.services.gst_sandbox_service import GSTPortalService
+        from apps.gst.services.sandbox_client import SandboxGSTClient
+
+        gstin = self.registration.gstin if self.registration else None
+        sess = GSTPortalService.get_session_info(self.company, gstin)
+        token = sess.get("auth_token")
+        if not token or sess.get("is_expired") or sess.get("error_code"):
+            return None, None, "Active GST Portal session is required before EVC filing."
+        client = SandboxGSTClient(company=self.company, registration=sess.get("registration") or self.registration)
+        if not client.is_configured():
+            return None, None, "GST Gateway API credentials are not configured."
+        return client, token, None
+
+    @staticmethod
+    def _split_period(norm_period: str):
+        return norm_period[2:], norm_period[:2]  # (year, month) from MMYYYY
+
+    def initiate_evc_challenge(self, gstin: str, return_type: str, return_period: str, signatory_pan: str, idempotency_key: str) -> Dict[str, Any]:
+        client, token, err = self._get_client_and_token()
+        if err:
+            return {"success": False, "code": "AUTHENTICATION_REQUIRED", "error": err}
+        res = client.request_evc_otp(return_type=return_type, signatory_pan=signatory_pan, session_token=token, user=self.user)
+        if not res.get("success"):
+            return {"success": False, "code": res.get("code") or "EVC_INIT_FAILED", "error": res.get("error") or "Failed to trigger EVC OTP."}
+        data = res.get("data") or {}
+        return {
+            "success": True,
+            "provider_operation_ref": str(data.get("reference_id") or data.get("ref_id") or ""),
+            "challenge_reference": str(data.get("txn") or data.get("challenge_id") or idempotency_key),
+            "expires_in_seconds": int(data.get("expires_in") or 600),
+        }
+
+    def submit_evc_filing(self, gstin: str, return_type: str, return_period: str, signatory_pan: str, otp: str, challenge_reference: str, provider_operation_ref: str) -> Dict[str, Any]:
+        client, token, err = self._get_client_and_token()
+        if err:
+            return {"success": False, "code": "AUTHENTICATION_REQUIRED", "error": err}
+        year, month = self._split_period(return_period)
+        res = client.file_return_with_evc(
+            return_type=return_type, year=year, month=month, signatory_pan=signatory_pan, otp=otp, session_token=token, user=self.user
+        )
+        if not res.get("success"):
+            return {"success": False, "code": res.get("code") or "INVALID_EVC", "error": res.get("error") or "EVC filing rejected."}
+        data = res.get("data") or {}
+        arn = data.get("arn") or data.get("ack_num") or res.get("arn") or ""
+        return {"success": True, "arn": arn}
+
+    def get_filing_status(self, gstin: str, return_type: str, return_period: str, provider_operation_ref: str) -> Dict[str, Any]:
+        client, token, err = self._get_client_and_token()
+        if err or not provider_operation_ref:
+            return {"status": "PENDING", "arn": ""}
+        year, month = self._split_period(return_period)
+        res = client.get_gstr_status(year=year, month=month, ref_id=provider_operation_ref, session_token=token, user=self.user)
+        if not res.get("success"):
+            return {"status": "PENDING", "arn": ""}
+        data = res.get("data") or {}
+        arn = data.get("arn") or data.get("ack_num") or ""
+        status_cd = str(data.get("status_cd") or data.get("status") or "").upper()
+        if status_cd in ("FILED", "P") and is_genuine_arn(arn):
+            return {"status": "FILED", "arn": arn}
+        if status_cd in ("ER", "FAILED", "REJECTED"):
+            return {"status": "FAILED", "code": status_cd, "error": data.get("error_msg") or "Portal rejected filing."}
+        return {"status": "PENDING", "arn": arn}
+
+
 class GSTReturnFilingService:
     """
     Round 2.6 Provider-Neutral Return Filing, EVC/DSC Verification & Reconciliation Service.
@@ -201,6 +277,9 @@ class GSTReturnFilingService:
                 initiated_by=user if getattr(user, "is_authenticated", False) else None,
             )
 
+            if provider_adapter is None:
+                provider_adapter = SandboxEVCProviderAdapter(company=company, registration=registration, user=user)
+
             # Call provider adapter to trigger EVC challenge (never stores OTP!)
             try:
                 prov_res = provider_adapter.initiate_evc_challenge(
@@ -290,6 +369,9 @@ class GSTReturnFilingService:
             op.attempt_count += 1
             op.lifecycle_state = "VERIFICATION_IN_PROGRESS"
             op.save(update_fields=["attempt_count", "lifecycle_state", "updated_at"])
+
+            if provider_adapter is None:
+                provider_adapter = SandboxEVCProviderAdapter(company=company, registration=op.gst_registration, user=user)
 
             try:
                 prov_res = provider_adapter.submit_evc_filing(
