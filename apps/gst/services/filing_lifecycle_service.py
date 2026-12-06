@@ -21,6 +21,11 @@ from apps.gst.services.audit_service import GSTAuditService
 from apps.gst.services.returns_service import GSTReturnsService
 
 ARN_PATTERN = re.compile(r"^[A-Z]{2}\d{13}$")
+PAN_PATTERN = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
+
+
+def is_valid_pan(pan: Optional[str]) -> bool:
+    return bool(pan and PAN_PATTERN.match(pan.strip().upper()))
 
 
 def is_genuine_arn(arn: Optional[str]) -> bool:
@@ -62,13 +67,19 @@ class SandboxEVCProviderAdapter:
         return norm_period[2:], norm_period[:2]  # (year, month) from MMYYYY
 
     def initiate_evc_challenge(self, gstin: str, return_type: str, return_period: str, signatory_pan: str, idempotency_key: str) -> Dict[str, Any]:
+        if not is_valid_pan(signatory_pan):
+            return {"success": False, "code": "INVALID_PAN", "error": "Authorized signatory PAN must be a valid 10-character PAN (e.g. ABCDE1234F)."}
         client, token, err = self._get_client_and_token()
         if err:
             return {"success": False, "code": "AUTHENTICATION_REQUIRED", "error": err}
         res = client.request_evc_otp(return_type=return_type, signatory_pan=signatory_pan, session_token=token, user=self.user)
+        if not isinstance(res, dict):
+            return {"success": False, "code": "MALFORMED_RESPONSE", "error": "Malformed response from GST gateway."}
         if not res.get("success"):
             return {"success": False, "code": res.get("code") or "EVC_INIT_FAILED", "error": res.get("error") or "Failed to trigger EVC OTP."}
         data = res.get("data") or {}
+        if not isinstance(data, dict):
+            return {"success": False, "code": "MALFORMED_RESPONSE", "error": "Malformed EVC challenge data from GST gateway."}
         return {
             "success": True,
             "provider_operation_ref": str(data.get("reference_id") or data.get("ref_id") or ""),
@@ -76,18 +87,24 @@ class SandboxEVCProviderAdapter:
             "expires_in_seconds": int(data.get("expires_in") or 600),
         }
 
-    def submit_evc_filing(self, gstin: str, return_type: str, return_period: str, signatory_pan: str, otp: str, challenge_reference: str, provider_operation_ref: str) -> Dict[str, Any]:
+    def submit_evc_filing(self, gstin: str, return_type: str, return_period: str, signatory_pan: str, otp: str, challenge_reference: str, provider_operation_ref: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if not is_valid_pan(signatory_pan):
+            return {"success": False, "code": "INVALID_PAN", "error": "Authorized signatory PAN must be a valid 10-character PAN."}
         client, token, err = self._get_client_and_token()
         if err:
             return {"success": False, "code": "AUTHENTICATION_REQUIRED", "error": err}
         year, month = self._split_period(return_period)
         res = client.file_return_with_evc(
-            return_type=return_type, year=year, month=month, signatory_pan=signatory_pan, otp=otp, session_token=token, user=self.user
+            return_type=return_type, year=year, month=month, signatory_pan=signatory_pan, otp=otp, payload=payload, session_token=token, user=self.user
         )
+        if not isinstance(res, dict):
+            raise RuntimeError("Malformed response from GST gateway during EVC filing.")
+        if res.get("status_code") in (502, 503, 504) or "timeout" in str(res.get("error") or "").lower():
+            raise TimeoutError(res.get("error") or "GST gateway timed out during EVC filing.")
         if not res.get("success"):
             return {"success": False, "code": res.get("code") or "INVALID_EVC", "error": res.get("error") or "EVC filing rejected."}
         data = res.get("data") or {}
-        arn = data.get("arn") or data.get("ack_num") or res.get("arn") or ""
+        arn = (data.get("arn") or data.get("ack_num") or res.get("arn") or "") if isinstance(data, dict) else ""
         return {"success": True, "arn": arn}
 
     def get_filing_status(self, gstin: str, return_type: str, return_period: str, provider_operation_ref: str) -> Dict[str, Any]:
@@ -296,6 +313,13 @@ class GSTReturnFilingService:
                 op.save()
                 return {"success": False, "status_code": 502, "code": "PROVIDER_UNAVAILABLE", "error": "GST gateway unavailable.", "operation": cls.serialize_operation(op)}
 
+            if not isinstance(prov_res, dict):
+                op.lifecycle_state = "RECONCILIATION_REQUIRED"
+                op.error_code = "MALFORMED_RESPONSE"
+                op.error_message = "Malformed gateway response; reconcile status before retrying."
+                op.save()
+                return {"success": False, "status_code": 502, "code": "RECONCILIATION_REQUIRED", "error": op.error_message, "operation": cls.serialize_operation(op)}
+
             if not prov_res.get("success"):
                 op.lifecycle_state = "SUBMISSION_FAILED"
                 op.error_code = str(prov_res.get("code") or "SUBMISSION_REJECTED")
@@ -396,6 +420,13 @@ class GSTReturnFilingService:
                 op.save()
                 return {"success": False, "status_code": 502, "code": "RECONCILIATION_REQUIRED", "error": "Uncertain gateway response; reconcile status before retrying.", "operation": cls.serialize_operation(op)}
 
+            if not isinstance(prov_res, dict):
+                op.lifecycle_state = "RECONCILIATION_REQUIRED"
+                op.error_code = "MALFORMED_RESPONSE"
+                op.error_message = "Malformed gateway response; reconcile status before retrying."
+                op.save()
+                return {"success": False, "status_code": 502, "code": "RECONCILIATION_REQUIRED", "error": op.error_message, "operation": cls.serialize_operation(op)}
+
             if not prov_res.get("success"):
                 err_code = str(prov_res.get("code") or "INVALID_EVC")
                 if err_code in ("INVALID_EVC", "INCORRECT_OTP") and op.attempt_count < op.max_attempts:
@@ -474,22 +505,58 @@ class GSTReturnFilingService:
             if not op:
                 return {"success": False, "status_code": 404, "code": "NOT_FOUND", "error": "Filing operation not found for this company."}
 
-            if provider_adapter is None:
-                op.last_reconciled_at = timezone.now()
-                op.save(update_fields=["last_reconciled_at", "updated_at"])
+            # Invariant: a confirmed FILED state and genuine ARN must NEVER be overwritten by a late/stale response.
+            if op.lifecycle_state == "FILED" and is_genuine_arn(op.arn):
                 return {
                     "success": True,
                     "status_code": 200,
                     "operation": cls.serialize_operation(op),
-                    "message": "Local status refreshed; live provider reconciliation requires GSP entitlement.",
+                    "message": "Filing operation is already authoritatively FILED.",
                 }
 
-            prov_res = provider_adapter.get_filing_status(
-                gstin=op.gst_registration.gstin if op.gst_registration else "",
-                return_type=op.return_type,
-                return_period=op.return_period,
-                provider_operation_ref=op.provider_operation_ref,
-            )
+            if provider_adapter is None:
+                if bool(getattr(settings, "GST_ENABLE_LIVE_EVC_FILING", False)) and op.provider_operation_ref:
+                    provider_adapter = SandboxEVCProviderAdapter(company=company, registration=op.gst_registration, user=user)
+                else:
+                    op.last_reconciled_at = timezone.now()
+                    op.save(update_fields=["last_reconciled_at", "updated_at"])
+                    return {
+                        "success": True,
+                        "status_code": 200,
+                        "operation": cls.serialize_operation(op),
+                        "message": "Local status refreshed; live provider reconciliation requires GSP entitlement.",
+                    }
+
+            try:
+                prov_res = provider_adapter.get_filing_status(
+                    gstin=op.gst_registration.gstin if op.gst_registration else "",
+                    return_type=op.return_type,
+                    return_period=op.return_period,
+                    provider_operation_ref=op.provider_operation_ref,
+                )
+            except Exception as exc:
+                op.last_reconciled_at = timezone.now()
+                op.error_code = "RECONCILIATION_ERROR"
+                op.error_message = str(exc)[:300]
+                op.save(update_fields=["last_reconciled_at", "error_code", "error_message", "updated_at"])
+                return {
+                    "success": False,
+                    "status_code": 502,
+                    "code": "RECONCILIATION_ERROR",
+                    "error": "Unable to reconcile status with GST gateway; retry later.",
+                    "operation": cls.serialize_operation(op),
+                }
+
+            if not isinstance(prov_res, dict):
+                op.last_reconciled_at = timezone.now()
+                op.save(update_fields=["last_reconciled_at", "updated_at"])
+                return {
+                    "success": False,
+                    "status_code": 502,
+                    "code": "MALFORMED_RESPONSE",
+                    "error": "Malformed status response from GST gateway.",
+                    "operation": cls.serialize_operation(op),
+                }
             now = timezone.now()
             op.last_reconciled_at = now
             arn = (prov_res.get("arn") or "").strip().upper()
@@ -499,6 +566,27 @@ class GSTReturnFilingService:
                 op.filed_at = op.filed_at or now
                 op.error_code = ""
                 op.error_message = ""
+                GSTFilingRecord.objects.update_or_create(
+                    company=company,
+                    gst_registration=op.gst_registration,
+                    return_type=op.return_type,
+                    return_period=op.return_period,
+                    defaults={
+                        "financial_year": op.financial_year,
+                        "status": "FILED",
+                        "arn": arn,
+                        "provider_reference": op.provider_operation_ref,
+                        "payload_hash": op.payload_fingerprint,
+                        "submitted_by": user if getattr(user, "is_authenticated", False) else None,
+                        "filing_mode": "DIRECT_PORTAL",
+                    },
+                )
+                GSTReturnWorkspace.objects.filter(
+                    company=company,
+                    gst_registration=op.gst_registration,
+                    return_type=op.return_type,
+                    return_period=op.return_period,
+                ).update(status="FILED")
             elif prov_res.get("status") in ("FAILED", "REJECTED"):
                 op.lifecycle_state = "SUBMISSION_FAILED"
                 op.error_code = str(prov_res.get("code") or "FILING_REJECTED")
