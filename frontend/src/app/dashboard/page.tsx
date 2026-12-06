@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import api, { API_BASE_URL } from "@/utils/api";
 import { getAccessToken, isAuthenticated, getUser } from "@/utils/auth";
 import DashboardLayout from "@/components/DashboardLayout";
+import DashboardGSTCard from "@/components/gst/DashboardGSTCard";
 import { useShortcuts } from "@/context/ShortcutContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useFinancialYear } from "@/context/FinancialYearContext";
@@ -1506,6 +1507,12 @@ export default function Dashboard() {
                 </div>
               </div>
             </div>
+
+            {/* GST Overview & Quick Return Access */}
+            <DashboardGSTCard
+              companyId={activeCompany?.id}
+              fallbackGstin={activeCompany?.gstin}
+            />
 
             {/* Operational Alerts / Priority Queue */}
             <div className="bg-card border border-border/60 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col justify-between">

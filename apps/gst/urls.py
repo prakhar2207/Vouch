@@ -33,6 +33,7 @@ from .views import (
     GSTR1WorkspaceAPIView,
     GSTR1SubmitAPIView,
     GSTR3BWorkspaceAPIView,
+    GSTR3BDraftSaveAPIView,
     GSTR2BReconciliationAPIView,
     GSTR2BSyncFromSandboxAPIView,
     GSTR2BReviewRecordAPIView,
@@ -96,6 +97,7 @@ urlpatterns = [
 
     # 5. GSTR-3B Tax Summary Workspace
     path('returns/gstr3b/<uuid:company_id>/', GSTR3BWorkspaceAPIView.as_view(), name='gst_returns_gstr3b_workspace'),
+    path('returns/gstr3b/<uuid:company_id>/save-draft/', GSTR3BDraftSaveAPIView.as_view(), name='gst_returns_gstr3b_save_draft'),
     path('reports/gstr3b/<uuid:company_id>/', GSTR3BSummaryAPIView.as_view(), name='gstr3b_summary'),
     path('reports/gstr9/<uuid:company_id>/', GSTR9AnnualSummaryAPIView.as_view(), name='gstr9_annual_summary'),
 

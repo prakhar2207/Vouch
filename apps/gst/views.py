@@ -1035,23 +1035,244 @@ class PartyEnrichmentApplyAPIView(APIView):
 class GSTOverviewAPIView(APIView):
     """
     GET /api/v1/gst/overview/<uuid:company_id>/
-    Aggregates filing status, registrations, recent e-invoices, e-way bills, and ITC metrics.
+    Aggregates filing status, registrations, portal session, return capabilities,
+    upcoming deadlines, pending actions, recent e-invoices, e-way bills, and ITC metrics.
     """
     permission_classes = [IsAuthenticated, CanViewGST]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
         client = SandboxGSTClient(company=company)
+        reg_id = request.query_params.get('registration_id')
+        raw_period = request.query_params.get('period')
+
+        active_reg = None
+        if reg_id:
+            active_reg = GSTRegistration.objects.filter(id=reg_id, company=company).first()
+        if not active_reg:
+            active_reg = (
+                GSTRegistration.objects.filter(company=company, is_primary=True, status='ACTIVE').first()
+                or GSTRegistration.objects.filter(company=company, status='ACTIVE').first()
+                or GSTRegistration.objects.filter(company=company).first()
+            )
+
+        today = timezone.localdate()
+        default_period = f"{str(today.month).zfill(2)}{today.year}"
+        try:
+            period_info = GSTPeriodService.parse_return_period(raw_period or default_period)
+            current_period = period_info.normalized_period
+            fy_label = period_info.financial_year
+            m_int = period_info.month_int
+            y_int = period_info.year_int
+        except Exception:
+            current_period = default_period
+            fy_label = f"{today.year}-{str((today.year + 1) % 100).zfill(2)}"
+            m_int = today.month
+            y_int = today.year
+
+        taxpayer_gstin = (active_reg.gstin if active_reg else None) or (company.gstin or '')
+        sess_info = GSTPortalService.get_session_info(company, taxpayer_gstin or None)
+        is_portal_connected = bool(sess_info.get("is_connected"))
+
+        filing_freq = (
+            active_reg.get_verified_filing_frequency()
+            if (active_reg and hasattr(active_reg, 'get_verified_filing_frequency'))
+            else (active_reg.filing_frequency if active_reg else 'MONTHLY')
+        ) or 'MONTHLY'
+        if filing_freq == 'UNKNOWN':
+            filing_freq = active_reg.filing_frequency if (active_reg and active_reg.filing_frequency) else 'MONTHLY'
+        taxpayer_type = (active_reg.taxpayer_type if active_reg and active_reg.taxpayer_type else 'REGULAR').upper()
 
         registrations_count = GSTRegistration.objects.filter(company=company).count()
         recent_einvoices = EInvoiceRecord.objects.filter(company=company).order_by('-created_at')[:5]
         recent_ewaybills = EWayBillRecord.objects.filter(company=company).order_by('-created_at')[:5]
         recent_filings = GSTFilingRecord.objects.filter(company=company).order_by('-submitted_at')[:5]
 
-        # Recent reconciliation metrics
-        latest_import = GSTR2BImport.objects.filter(company=company).order_by('-created_at').first()
-        matched_count = GSTR2BRecord.objects.filter(company=company, match_status='MATCHED').count()
-        mismatched_count = GSTR2BRecord.objects.filter(company=company).exclude(match_status='MATCHED').count()
+        # Period-scoped workspaces & filings
+        ws_qs = GSTReturnWorkspace.objects.filter(company=company, return_period=current_period)
+        if active_reg:
+            ws_qs = ws_qs.filter(gst_registration=active_reg)
+        ws_by_type = {w.return_type: w for w in ws_qs}
+
+        filing_qs = GSTFilingRecord.objects.filter(company=company, return_period=current_period)
+        if active_reg:
+            filing_qs = filing_qs.filter(gst_registration=active_reg)
+        filing_by_type = {f.return_type: f for f in filing_qs}
+
+        # Recent reconciliation metrics (period-aware if available, plus overall)
+        period_import = GSTR2BImport.objects.filter(company=company, return_period=current_period).order_by('-created_at').first()
+        latest_import = period_import or GSTR2BImport.objects.filter(company=company).order_by('-created_at').first()
+        rec_qs = GSTR2BRecord.objects.filter(company=company)
+        if period_import:
+            rec_qs = rec_qs.filter(return_period=current_period)
+        matched_count = rec_qs.filter(match_status='MATCHED').count()
+        mismatched_count = rec_qs.exclude(match_status='MATCHED').count()
+
+        def _map_ws_status(ws_obj, filing_obj, default_status: str) -> str:
+            if filing_obj:
+                if filing_obj.status == 'FILED':
+                    return 'Filed'
+                if filing_obj.status == 'SUBMITTED':
+                    return 'Submitted'
+            if ws_obj:
+                mapping = {
+                    'NOT_STARTED': default_status,
+                    'DRAFT': 'Draft',
+                    'VALIDATION_REQUIRED': 'Validation required',
+                    'READY_FOR_REVIEW': 'Ready for review',
+                    'REVIEWED': 'Ready for review',
+                    'EXPORTED': 'Ready for review',
+                }
+                return mapping.get(ws_obj.status, default_status)
+            return default_status
+
+        next_m = m_int + 1 if m_int < 12 else 1
+        next_y = y_int if m_int < 12 else y_int + 1
+        q_start_m, q_end_m, q_label = GSTPeriodService.get_quarter_info(m_int, y_int)
+        q_end_y = y_int if q_end_m >= 4 else y_int
+        q_next_m = q_end_m + 1 if q_end_m < 12 else 1
+        q_next_y = q_end_y if q_end_m < 12 else q_end_y + 1
+
+        is_qrmp = (filing_freq == 'QRMP')
+        is_comp = (taxpayer_type == 'COMPOSITION')
+
+        gstr1_due = f"13/{str(q_next_m).zfill(2)}/{q_next_y}" if is_qrmp else f"11/{str(next_m).zfill(2)}/{next_y}"
+        gstr3b_due = f"22/{str(q_next_m).zfill(2)}/{q_next_y}" if is_qrmp else f"20/{str(next_m).zfill(2)}/{next_y}"
+
+        gstr1_ws = ws_by_type.get('GSTR1')
+        gstr1_filing = filing_by_type.get('GSTR1')
+        gstr3b_ws = ws_by_type.get('GSTR3B')
+        gstr3b_filing = filing_by_type.get('GSTR3B')
+
+        if is_comp:
+            applicable_returns = [
+                {
+                    "return_type": "CMP08",
+                    "title": "CMP-08 (Composition Statement)",
+                    "period": current_period,
+                    "frequency_label": "Quarterly (Composition)",
+                    "status": "Not supported",
+                    "due_date": None,
+                    "arn": None,
+                    "reference_id": None,
+                    "is_stale": False,
+                    "capabilities": {
+                        "prepare": False, "editable": False, "validate": False,
+                        "save_draft": False, "submit_api": False, "export_json": False, "mark_filed": False,
+                    },
+                    "notes": "Composition taxpayer statements (CMP-08 / GSTR-4) are not yet supported for preparation in SriLekh.",
+                }
+            ]
+            upcoming_deadlines = []
+        else:
+            gstr1_default = "Submission available" if is_portal_connected else "Preparation available"
+            gstr1_status = _map_ws_status(gstr1_ws, gstr1_filing, gstr1_default)
+            gstr3b_status = _map_ws_status(gstr3b_ws, gstr3b_filing, "Preparation available")
+            gstr2b_status = "Available" if period_import else ("Available" if is_portal_connected else "Blocked by integration")
+
+            applicable_returns = [
+                {
+                    "return_type": "GSTR1",
+                    "title": "GSTR-1 (Outward Supplies)" + (" • IFF / Quarterly" if is_qrmp else ""),
+                    "period": current_period,
+                    "frequency_label": f"QRMP ({q_label})" if is_qrmp else "Monthly",
+                    "status": gstr1_status,
+                    "due_date": gstr1_due,
+                    "arn": gstr1_filing.arn if gstr1_filing else None,
+                    "reference_id": gstr1_filing.provider_reference if gstr1_filing else None,
+                    "is_stale": bool(gstr1_ws.is_stale) if gstr1_ws else False,
+                    "capabilities": {
+                        "prepare": True,
+                        "editable": False,
+                        "validate": True,
+                        "save_draft": True,
+                        "submit_api": bool(client.is_configured()),
+                        "export_json": True,
+                        "mark_filed": True,
+                    },
+                    "notes": "Auto-compiled from posted Sales & Credit/Debit Notes. Direct GST Portal upload supported (including Nil GSTR-1); final EVC/DSC sign-off completes on gst.gov.in.",
+                },
+                {
+                    "return_type": "GSTR3B",
+                    "title": "GSTR-3B (Summary & Tax Payment)",
+                    "period": current_period,
+                    "frequency_label": f"QRMP ({q_label})" if is_qrmp else "Monthly",
+                    "status": gstr3b_status,
+                    "due_date": gstr3b_due,
+                    "arn": gstr3b_filing.arn if gstr3b_filing else None,
+                    "reference_id": gstr3b_filing.provider_reference if gstr3b_filing else None,
+                    "is_stale": bool(gstr3b_ws.is_stale) if gstr3b_ws else False,
+                    "capabilities": {
+                        "prepare": True,
+                        "editable": True,
+                        "validate": True,
+                        "save_draft": True,
+                        "submit_api": False,
+                        "export_json": True,
+                        "mark_filed": True,
+                    },
+                    "notes": "Editable Table 3.1, 3.1.1, 3.2, 4, 5 & 5.1 preparation with Rule 88A set-off. Direct GSTN GSTR-3B filing/offset API is not supported; export JSON and file on gst.gov.in.",
+                },
+                {
+                    "return_type": "GSTR2B",
+                    "title": "GSTR-2B (Inward ITC Statement)",
+                    "period": current_period,
+                    "frequency_label": f"QRMP Quarter-End" if is_qrmp else "Monthly",
+                    "status": gstr2b_status,
+                    "due_date": f"14/{str(next_m).zfill(2)}/{next_y}",
+                    "arn": None,
+                    "reference_id": None,
+                    "is_stale": False,
+                    "capabilities": {
+                        "prepare": False,
+                        "editable": False,
+                        "validate": False,
+                        "save_draft": False,
+                        "submit_api": False,
+                        "export_json": False,
+                        "mark_filed": False,
+                        "import_reconcile": True,
+                    },
+                    "notes": "Auto-drafted inward ITC statement (not a filing return). Sync from GST Portal or upload JSON/Excel to reconcile purchases.",
+                },
+                {
+                    "return_type": "GSTR9",
+                    "title": f"GSTR-9 (Annual Summary Report • FY {fy_label})",
+                    "period": fy_label,
+                    "frequency_label": "Annual Report",
+                    "status": "Available",
+                    "due_date": None,
+                    "arn": None,
+                    "reference_id": None,
+                    "is_stale": False,
+                    "capabilities": {
+                        "prepare": True,
+                        "editable": False,
+                        "validate": False,
+                        "save_draft": False,
+                        "submit_api": False,
+                        "export_json": False,
+                        "mark_filed": False,
+                    },
+                    "notes": "Annual summary report aggregated from posted books for reference only. Direct GSTR-9 editing, validation, and filing are not supported.",
+                },
+            ]
+            upcoming_deadlines = [
+                {"return_type": "GSTR1", "label": "GSTR-1" + (" (QRMP)" if is_qrmp else ""), "due_date": gstr1_due, "status": gstr1_status},
+                {"return_type": "GSTR3B", "label": "GSTR-3B" + (" (QRMP)" if is_qrmp else ""), "due_date": gstr3b_due, "status": gstr3b_status},
+            ]
+
+        pending_actions = []
+        if not taxpayer_gstin:
+            pending_actions.append({"code": "SETUP_GSTIN", "label": "Add a GST Registration (GSTIN) to enable return preparation.", "target_tab": "registrations"})
+        if not is_portal_connected:
+            pending_actions.append({"code": "CONNECT_PORTAL", "label": "Connect your GST Portal session (OTP) to sync GSTR-2B and upload GSTR-1.", "target_tab": "registrations"})
+        if mismatched_count > 0:
+            pending_actions.append({"code": "RECONCILE_2B", "label": f"Review {mismatched_count} unreconciled GSTR-2B purchase record(s).", "target_tab": "itc"})
+        if gstr1_ws and gstr1_ws.validation_error_count > 0:
+            pending_actions.append({"code": "FIX_GSTR1_ERRORS", "label": f"Resolve {gstr1_ws.validation_error_count} GSTR-1 validation issue(s) for {current_period}.", "target_tab": "returns"})
+        if not is_comp and (not gstr3b_filing or gstr3b_filing.status not in ('FILED',)):
+            pending_actions.append({"code": "PREPARE_GSTR3B", "label": f"Prepare & review GSTR-3B for {current_period}.", "target_tab": "returns"})
 
         return Response({
             "success": True,
@@ -1059,6 +1280,24 @@ class GSTOverviewAPIView(APIView):
             "gateway_configured": client.is_configured(),
             "gateway_provider": "Sandbox by Quicko (api.sandbox.co.in)",
             "registrations_count": registrations_count,
+            "active_registration": {
+                "id": str(active_reg.id) if active_reg else None,
+                "gstin": taxpayer_gstin,
+                "legal_name": active_reg.legal_name if active_reg else company.name,
+                "trade_name": active_reg.trade_name if active_reg else company.name,
+                "state_code": active_reg.state_code if active_reg else company.state_code,
+                "taxpayer_type": taxpayer_type,
+                "filing_frequency": filing_freq,
+                "is_primary": active_reg.is_primary if active_reg else True,
+                "status": active_reg.status if active_reg else ("ACTIVE" if taxpayer_gstin else "UNCONFIGURED"),
+            },
+            "is_portal_connected": is_portal_connected,
+            "portal_token_expires_at": sess_info.get("token_expires_at"),
+            "current_period": current_period,
+            "financial_year": fy_label,
+            "applicable_returns": applicable_returns,
+            "upcoming_deadlines": upcoming_deadlines,
+            "pending_actions": pending_actions,
             "itc_reconciliation": {
                 "latest_period": latest_import.return_period if latest_import else None,
                 "matched_records": matched_count,
@@ -1166,7 +1405,8 @@ class GSTR1SubmitAPIView(APIView):
 class GSTR3BWorkspaceAPIView(APIView):
     """
     GET /api/v1/gst/returns/gstr3b/<uuid:company_id>/
-    Computes GSTR-3B monthly summary (Table 3.1 outward liabilities, Table 4 eligible ITC, Net Payable).
+    Computes GSTR-3B baseline from posted vouchers, merges any saved manual draft overrides
+    from GSTReturnWorkspace, and returns both baseline and recalculated effective figures.
     """
     permission_classes = [IsAuthenticated, CanPrepareGST]
 
@@ -1178,9 +1418,127 @@ class GSTR3BWorkspaceAPIView(APIView):
         registration = None
         if reg_id:
             registration = GSTRegistration.objects.filter(id=reg_id, company=company).first()
+        if not registration:
+            registration = GSTRegistration.objects.filter(company=company, is_primary=True, status='ACTIVE').first()
 
-        result = GSTReturnsService.prepare_gstr3b(company, registration, period)
-        return Response({"success": True, "data": result})
+        baseline = GSTReturnsService.prepare_gstr3b(company, registration, period)
+        norm_period = baseline.get("period", period)
+
+        ws = GSTReturnWorkspace.objects.filter(
+            company=company,
+            gst_registration=registration,
+            return_type='GSTR3B',
+            return_period=norm_period
+        ).first()
+
+        manual_overrides = {}
+        if ws and isinstance(ws.draft_payload, dict):
+            manual_overrides = ws.draft_payload.get("manual_overrides") or {}
+
+        applied = GSTReturnsService.apply_gstr3b_overrides(baseline, manual_overrides)
+        effective_data = applied["effective"]
+        validation = applied["validation"]
+
+        return Response({
+            "success": True,
+            "data": effective_data,
+            "calculated_baseline": baseline,
+            "manual_overrides": manual_overrides,
+            "validation": validation,
+            "workspace": {
+                "id": str(ws.id) if ws else None,
+                "status": ws.status if ws else "NOT_STARTED",
+                "is_stale": bool(ws.is_stale) if ws else False,
+                "last_generated_at": ws.last_generated_at.isoformat() if (ws and ws.last_generated_at) else None,
+                "reviewed_at": ws.reviewed_at.isoformat() if (ws and ws.reviewed_at) else None,
+            }
+        })
+
+
+class GSTR3BDraftSaveAPIView(APIView):
+    """
+    POST /api/v1/gst/returns/gstr3b/<uuid:company_id>/save-draft/
+    Validates and saves user-edited GSTR-3B overrides into GSTReturnWorkspace,
+    recalculates Rule 88A set-off & cash liabilities, and stores calculated baseline separately.
+    Does NOT mark the return as FILED or submit to GSTN.
+    """
+    permission_classes = [IsAuthenticated, CanPrepareGST]
+
+    def post(self, request, company_id):
+        from django.core.exceptions import ValidationError
+        company = get_company_or_404(request.user, company_id)
+        period = request.data.get('period')
+        reg_id = request.data.get('registration_id')
+        reset_overrides = bool(request.data.get('reset', False))
+        overrides = {} if reset_overrides else (request.data.get('overrides') or {})
+
+        if not period:
+            return Response({"success": False, "error": "Return period is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        registration = None
+        if reg_id:
+            registration = GSTRegistration.objects.filter(id=reg_id, company=company).first()
+            if not registration:
+                return Response({"success": False, "error": "GST Registration not found for this company."}, status=status.HTTP_404_NOT_FOUND)
+        if not registration:
+            registration = GSTRegistration.objects.filter(company=company, is_primary=True, status='ACTIVE').first()
+
+        baseline = GSTReturnsService.prepare_gstr3b(company, registration, period)
+        norm_period = baseline.get("period", period)
+
+        filing_qs = GSTFilingRecord.objects.filter(company=company, return_type='GSTR3B', return_period=norm_period, status='FILED')
+        if registration:
+            filing_qs = filing_qs.filter(gst_registration=registration)
+        if filing_qs.exists():
+            return Response({
+                "success": False,
+                "error": f"GSTR-3B for period {norm_period} is already marked FILED and cannot be edited."
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            applied = GSTReturnsService.apply_gstr3b_overrides(baseline, overrides)
+        except ValidationError as exc:
+            return Response({"success": False, "error": str(exc.message if hasattr(exc, 'message') else exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        effective_data = applied["effective"]
+        validation = applied["validation"]
+
+        ws = GSTWorkspaceService.get_or_create_workspace(
+            company=company,
+            registration=registration,
+            return_type='GSTR3B',
+            return_period=norm_period
+        )
+        ws.status = 'READY_FOR_REVIEW' if validation["is_valid"] else 'VALIDATION_REQUIRED'
+        ws.tax_liability_summary = effective_data.get("table_3_1", {})
+        ws.itc_summary = effective_data.get("table_4_itc", {})
+        ws.validation_error_count = len(validation["errors"])
+        ws.validation_warning_count = len(validation["warnings"])
+        ws.validation_errors = validation["errors"] + validation["warnings"]
+        ws.draft_payload = {
+            "calculated_baseline": baseline,
+            "manual_overrides": overrides,
+            "effective_data": effective_data,
+            "official_gstr3b_json": effective_data.get("official_gstr3b_json", {}),
+        }
+        ws.is_stale = False
+        ws.last_generated_at = timezone.now()
+        ws.save()
+
+        return Response({
+            "success": True,
+            "message": "GSTR-3B draft reset to calculated values." if reset_overrides else "GSTR-3B draft saved and recalculated.",
+            "data": effective_data,
+            "calculated_baseline": baseline,
+            "manual_overrides": overrides,
+            "validation": validation,
+            "workspace": {
+                "id": str(ws.id),
+                "status": ws.status,
+                "is_stale": ws.is_stale,
+                "last_generated_at": ws.last_generated_at.isoformat() if ws.last_generated_at else None,
+            }
+        })
 
 
 class GSTR2BReconciliationAPIView(APIView):
