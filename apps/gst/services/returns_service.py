@@ -259,20 +259,22 @@ class GSTReturnsService:
                     }
                 })
 
-                # HSN Summary aggregation (Table 12)
-                hsn_code = (itm.hsn_code or (itm.product.hsn_code if itm.product else '') or '9999').strip()
-                hsn_key = f"{hsn_code}_{rate}"
-                hsn_entry = hsn_summary_map[hsn_key]
-                hsn_entry["hsn_sc"] = hsn_code
-                hsn_entry["desc"] = (itm.product.name if itm.product else "Goods/Services")[:30]
-                hsn_entry["uqc"] = getattr(itm.product, 'unit', 'OTH') if itm.product else 'OTH'
-                hsn_entry["qty"] += Decimal(str(itm.quantity or '0.00'))
-                hsn_entry["val"] += quantize_amount(itm.total_amount)
-                hsn_entry["txval"] += taxable
-                hsn_entry["iamt"] += igst
-                hsn_entry["camt"] += cgst
-                hsn_entry["samt"] += sgst
-                hsn_entry["csamt"] += cess
+                # HSN Summary aggregation (Table 12) - credit notes reduce net HSN totals; skip tax-free commercial credit notes
+                if not (v.voucher_type == 'CREDIT_NOTE' and rate == Decimal('0.00')):
+                    hsn_sign = Decimal('-1.00') if v.voucher_type == 'CREDIT_NOTE' else Decimal('1.00')
+                    hsn_code = (itm.hsn_code or (itm.product.hsn_code if itm.product else '') or '9999').strip()
+                    hsn_key = f"{hsn_code}_{rate}"
+                    hsn_entry = hsn_summary_map[hsn_key]
+                    hsn_entry["hsn_sc"] = hsn_code
+                    hsn_entry["desc"] = (itm.product.name if itm.product else "Goods/Services")[:30]
+                    hsn_entry["uqc"] = getattr(itm.product, 'unit', 'OTH') if itm.product else 'OTH'
+                    hsn_entry["qty"] += hsn_sign * Decimal(str(itm.quantity or '0.00'))
+                    hsn_entry["val"] += hsn_sign * quantize_amount(itm.total_amount)
+                    hsn_entry["txval"] += hsn_sign * taxable
+                    hsn_entry["iamt"] += hsn_sign * igst
+                    hsn_entry["camt"] += hsn_sign * cgst
+                    hsn_entry["samt"] += hsn_sign * sgst
+                    hsn_entry["csamt"] += hsn_sign * cess
 
             # Table 8: Nil-rated or exempt tracking across 4 statutory categories
             if not voucher_has_tax and voucher_total > 0:
@@ -905,7 +907,10 @@ class GSTReturnsService:
         sales_data = cls.prepare_gstr1(company, registration, return_period)
         s_summary = sales_data["summary"]
 
-        outward_taxable = Decimal(str(s_summary["total_taxable_value"]))
+        nil_items = sales_data.get("official_gstr1_json", {}).get("nil", {}).get("inv", [])
+        nil_amt = sum(Decimal(str(x.get("nil_amt", 0))) for x in nil_items)
+        expt_amt = sum(Decimal(str(x.get("expt_amt", 0))) for x in nil_items)
+        outward_taxable = max(Decimal('0.00'), Decimal(str(s_summary["total_taxable_value"])) - nil_amt - expt_amt)
         outward_igst = Decimal(str(s_summary["total_igst"]))
         outward_cgst = Decimal(str(s_summary["total_cgst"]))
         outward_sgst = Decimal(str(s_summary["total_sgst"]))
@@ -1206,8 +1211,8 @@ class GSTReturnsService:
                 "igst": float(interstate_unreg_igst),
                 "details": unreg_details
             },
-            "supplies_to_composition": {"taxable_value": 0.00, "igst": 0.00},
-            "supplies_to_uin": {"taxable_value": 0.00, "igst": 0.00}
+            "supplies_to_composition": {"taxable_value": 0.00, "igst": 0.00, "details": []},
+            "supplies_to_uin": {"taxable_value": 0.00, "igst": 0.00, "details": []}
         }
 
         table_4_itc = {
@@ -1374,7 +1379,9 @@ class GSTReturnsService:
         table_3_1: Dict[str, Any],
         inter_unreg_map: Dict[str, Dict[str, Decimal]],
         table_4_itc: Dict[str, Any],
-        table_5: Dict[str, Any]
+        table_5: Dict[str, Any],
+        table_3_1_1: Optional[Dict[str, Any]] = None,
+        table_3_2: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Builds official GSTR-3B offline utility JSON compliant with GSTN Schema v1.4.
@@ -1402,11 +1409,46 @@ class GSTReturnsService:
 
         itc_avl = table_4_itc.get("itc_available", {})
         itc_rev = table_4_itc.get("itc_reversed", {})
+        itc_rev_rule = itc_rev.get("as_per_rules_38_42_43_sec_17_5") or itc_rev.get("as_per_rules_42_43") or {}
         itc_net = table_4_itc.get("net_itc_available", {})
         itc_inelg = table_4_itc.get("itc_ineligible", {})
 
         inward_nil = table_5.get("inward_nil_exempt", {})
         non_gst_inward = table_5.get("non_gst_inward", {})
+
+        t311 = table_3_1_1 or {}
+        eco_9_5 = t311.get("eco_supplies_9_5", {})
+        eco_reg = t311.get("supplies_through_eco") or t311.get("registered_supplies_via_eco") or {}
+
+        t32 = table_3_2 or {}
+
+        def _build_32_details(bucket_key: str) -> List[Dict[str, Any]]:
+            bucket = t32.get(bucket_key, {}) if isinstance(t32, dict) else {}
+            details = bucket.get("details") or []
+            if details:
+                return [
+                    {
+                        "pos": str(item.get("pos", "00")).zfill(2),
+                        "txval": float(item.get("txval", 0.0) or 0.0),
+                        "iamt": float(item.get("iamt", 0.0) or 0.0),
+                    }
+                    for item in details
+                    if isinstance(item, dict) and (float(item.get("txval", 0.0) or 0.0) > 0 or float(item.get("iamt", 0.0) or 0.0) > 0)
+                ]
+            txval = float(bucket.get("taxable_value", 0.0) or 0.0)
+            iamt = float(bucket.get("igst", 0.0) or 0.0)
+            if txval > 0 or iamt > 0:
+                return [{"pos": "00", "txval": txval, "iamt": iamt}]
+            return []
+
+        comp_details = _build_32_details("supplies_to_composition")
+        uin_details = _build_32_details("supplies_to_uin")
+        if not unreg_details and isinstance(t32.get("supplies_to_unregistered"), dict):
+            unreg_bucket = t32["supplies_to_unregistered"]
+            u_txval = float(unreg_bucket.get("taxable_value", 0.0) or 0.0)
+            u_iamt = float(unreg_bucket.get("igst", 0.0) or 0.0)
+            if u_txval > 0 or u_iamt > 0:
+                unreg_details = [{"pos": "00", "txval": u_txval, "iamt": u_iamt}]
 
         return {
             "gstin": gstin,
@@ -1440,10 +1482,22 @@ class GSTReturnsService:
                     "txval": float(nongst.get("taxable_value", 0.0))
                 }
             },
+            "eco_dtls": {
+                "eco_sup": {
+                    "txval": float(eco_9_5.get("taxable_value", 0.0)),
+                    "iamt": float(eco_9_5.get("igst", 0.0)),
+                    "camt": float(eco_9_5.get("cgst", 0.0)),
+                    "samt": float(eco_9_5.get("sgst", 0.0)),
+                    "csamt": float(eco_9_5.get("cess", 0.0)),
+                },
+                "eco_reg_sup": {
+                    "txval": float(eco_reg.get("taxable_value", 0.0)),
+                },
+            },
             "inter_sup": {
                 "unreg_details": unreg_details,
-                "comp_details": [],
-                "uin_details": []
+                "comp_details": comp_details,
+                "uin_details": uin_details
             },
             "itc_elg": {
                 "itc_avl": {
@@ -1477,10 +1531,10 @@ class GSTReturnsService:
                 },
                 "itc_rev": {
                     "rule42_43": {
-                        "iamt": float(itc_rev.get("as_per_rules_42_43", {}).get("igst", 0.0)),
-                        "camt": float(itc_rev.get("as_per_rules_42_43", {}).get("cgst", 0.0)),
-                        "samt": float(itc_rev.get("as_per_rules_42_43", {}).get("sgst", 0.0)),
-                        "csamt": float(itc_rev.get("as_per_rules_42_43", {}).get("cess", 0.0))
+                        "iamt": float(itc_rev_rule.get("igst", 0.0)),
+                        "camt": float(itc_rev_rule.get("cgst", 0.0)),
+                        "samt": float(itc_rev_rule.get("sgst", 0.0)),
+                        "csamt": float(itc_rev_rule.get("cess", 0.0))
                     },
                     "others": {
                         "iamt": float(itc_rev.get("others", {}).get("igst", 0.0)),
@@ -1599,6 +1653,11 @@ class GSTReturnsService:
         if not isinstance(ovr, dict):
             raise ValidationError("GSTR-3B overrides must be a JSON object.")
 
+        allowed_sections = {"table_3_1", "table_3_1_1", "table_3_2", "table_4_itc", "table_5", "table_5_1"}
+        unknown_sections = [str(k) for k in ovr.keys() if k not in allowed_sections]
+        if unknown_sections:
+            raise ValidationError(f"Unsupported GSTR-3B override section(s): {', '.join(sorted(unknown_sections))}")
+
         validation_errors: List[Dict[str, str]] = []
         validation_warnings: List[Dict[str, str]] = []
 
@@ -1613,15 +1672,39 @@ class GSTReturnsService:
 
         def _merge_section(target: Dict[str, Any], patch: Any, prefix: str):
             if not isinstance(patch, dict):
-                return
+                raise ValidationError(f"Override section '{prefix}' must be a JSON object.")
             for k, v in patch.items():
-                if k in target and isinstance(target[k], dict) and isinstance(v, dict):
+                if k not in target:
+                    raise ValidationError(f"Unsupported GSTR-3B override field '{prefix}.{k}'.")
+                if isinstance(target[k], dict):
+                    if not isinstance(v, dict):
+                        raise ValidationError(f"Override field '{prefix}.{k}' must be a JSON object.")
                     _merge_section(target[k], v, f"{prefix}.{k}")
-                elif k in target and isinstance(target[k], (int, float)):
+                elif isinstance(target[k], list):
+                    if not isinstance(v, list):
+                        raise ValidationError(f"Override field '{prefix}.{k}' must be a list.")
+                    cleaned_items = []
+                    for idx, item in enumerate(v):
+                        if not isinstance(item, dict):
+                            raise ValidationError(f"Item {idx} in '{prefix}.{k}' must be a JSON object.")
+                        pos_raw = str(item.get("pos", "")).strip()
+                        if not pos_raw:
+                            raise ValidationError(f"Item {idx} in '{prefix}.{k}' is missing 'pos'.")
+                        cleaned_items.append({
+                            "pos": pos_raw.zfill(2),
+                            "txval": float(_dec(item.get("txval", 0), f"{prefix}.{k}[{idx}].txval")),
+                            "iamt": float(_dec(item.get("iamt", 0), f"{prefix}.{k}[{idx}].iamt")),
+                        })
+                    target[k] = cleaned_items
+                elif isinstance(target[k], (int, float)):
                     target[k] = float(_dec(v, f"{prefix}.{k}"))
+                else:
+                    raise ValidationError(f"Field '{prefix}.{k}' is not editable.")
 
         for sec_key in ("table_3_1", "table_3_1_1", "table_3_2", "table_4_itc", "table_5", "table_5_1"):
-            if sec_key in ovr and isinstance(ovr[sec_key], dict):
+            if sec_key in ovr:
+                if not isinstance(ovr[sec_key], dict):
+                    raise ValidationError(f"Override section '{sec_key}' must be a JSON object.")
                 if sec_key not in effective or not isinstance(effective[sec_key], dict):
                     effective[sec_key] = {}
                 _merge_section(effective[sec_key], ovr[sec_key], sec_key)
@@ -1676,6 +1759,8 @@ class GSTReturnsService:
             "cess": float(eff_itc_cess),
             "total": float(eff_itc_igst + eff_itc_cgst + eff_itc_sgst + eff_itc_cess),
         }
+        if isinstance(itc_rev, dict) and isinstance(itc_rev.get("as_per_rules_38_42_43_sec_17_5"), dict):
+            itc_rev["as_per_rules_42_43"] = dict(itc_rev["as_per_rules_38_42_43_sec_17_5"])
 
         # Outward tax (3.1(a) + 3.1(b) + 3.1.1(ii) registered person supplies via ECO)
         out_a = t31.get("outward_taxable_supplies", {})
@@ -1792,6 +1877,8 @@ class GSTReturnsService:
             inter_unreg_map=inter_unreg_map,
             table_4_itc=t4,
             table_5=t5,
+            table_3_1_1=t311,
+            table_3_2=t32,
         )
         official_json["intr_ltfee"] = {
             "intr_details": {

@@ -43,6 +43,7 @@ export default function GSTR3BEditor({
   const [saving, setSaving] = useState(false);
   const [markingFiled, setMarkingFiled] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
 
   const [baseline, setBaseline] = useState<any>(null);
   const [effective, setEffective] = useState<any>(null);
@@ -64,6 +65,7 @@ export default function GSTR3BEditor({
       setOverrides(res.manual_overrides || {});
       setWorkspace(res.workspace || null);
       setValidation(res.validation || { errors: [], warnings: [], is_valid: true });
+      setIsDirty(false);
     } catch (err: any) {
       toast.error("Failed to load GSTR-3B", err.response?.data?.error || err.message);
     } finally {
@@ -75,12 +77,23 @@ export default function GSTR3BEditor({
     loadGSTR3B();
   }, [companyId, period, registrationId]);
 
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [isDirty]);
+
   const isFiled = effective?.filing_status === "FILED";
   const canEdit = !isReadOnly && !isFiled;
 
   const updateOverrideValue = (path: string[], rawValue: string) => {
     const parsed = rawValue === "" ? 0 : Number(rawValue);
     if (Number.isNaN(parsed) || parsed < 0) return;
+    setIsDirty(true);
 
     setOverrides((prev) => {
       const next = structuredClone(prev || {});
@@ -137,12 +150,14 @@ export default function GSTR3BEditor({
         period,
         registration_id: registrationId,
         overrides,
+        expected_updated_at: workspace?.updated_at || undefined,
       });
       setEffective(res.data);
       setBaseline(res.calculated_baseline);
       setOverrides(res.manual_overrides || {});
       setWorkspace(res.workspace || null);
       setValidation(res.validation || { errors: [], warnings: [], is_valid: true });
+      setIsDirty(false);
       toast.success("GSTR-3B Draft Saved", "All totals, Rule 88A set-off, and JSON export updated.");
       onStatusChange?.();
     } catch (err: any) {
@@ -153,18 +168,23 @@ export default function GSTR3BEditor({
   };
 
   const handleResetToBooks = async () => {
+    if (typeof window !== "undefined" && !window.confirm("Reset all manual overrides and restore calculated figures from posted vouchers?")) {
+      return;
+    }
     setSaving(true);
     try {
       const res = await gstApi.saveGSTR3BDraft(companyId, {
         period,
         registration_id: registrationId,
         reset: true,
+        expected_updated_at: workspace?.updated_at || undefined,
       });
       setEffective(res.data);
       setBaseline(res.calculated_baseline);
       setOverrides({});
       setWorkspace(res.workspace || null);
       setValidation(res.validation || { errors: [], warnings: [], is_valid: true });
+      setIsDirty(false);
       toast.success("Reset to Calculated Books", "Manual overrides cleared; values restored from posted vouchers.");
       onStatusChange?.();
     } catch (err: any) {
@@ -175,6 +195,14 @@ export default function GSTR3BEditor({
   };
 
   const handleExportJSON = () => {
+    if (isDirty) {
+      toast.error("Unsaved changes", "Save your draft before exporting official JSON.");
+      return;
+    }
+    if (!validation.is_valid) {
+      toast.error("Validation errors present", "Resolve blocking validation errors before exporting official JSON.");
+      return;
+    }
     const payload = effective?.official_gstr3b_json || effective;
     if (!payload) return;
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -187,9 +215,15 @@ export default function GSTR3BEditor({
   };
 
   const handleToggleMarkFiled = async () => {
+    const unmark = isFiled;
+    if (typeof window !== "undefined") {
+      const msg = unmark
+        ? `Reopen GSTR-3B for ${period} for preparation?`
+        : `Mark GSTR-3B for ${period} as Filed? Ensure you have completed filing on services.gst.gov.in.`;
+      if (!window.confirm(msg)) return;
+    }
     setMarkingFiled(true);
     try {
-      const unmark = isFiled;
       await gstApi.markReturnFiled(companyId, {
         period,
         return_type: "GSTR3B",
@@ -279,6 +313,11 @@ export default function GSTR3BEditor({
             {hasManualOverrides && (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
                 Includes Manual Overrides
+              </span>
+            )}
+            {isDirty && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
+                Unsaved edits
               </span>
             )}
           </div>

@@ -1418,6 +1418,8 @@ class GSTR3BWorkspaceAPIView(APIView):
         registration = None
         if reg_id:
             registration = GSTRegistration.objects.filter(id=reg_id, company=company).first()
+            if not registration:
+                return Response({"success": False, "error": "GST Registration not found for this company."}, status=status.HTTP_404_NOT_FOUND)
         if not registration:
             registration = GSTRegistration.objects.filter(company=company, is_primary=True, status='ACTIVE').first()
 
@@ -1451,6 +1453,7 @@ class GSTR3BWorkspaceAPIView(APIView):
                 "is_stale": bool(ws.is_stale) if ws else False,
                 "last_generated_at": ws.last_generated_at.isoformat() if (ws and ws.last_generated_at) else None,
                 "reviewed_at": ws.reviewed_at.isoformat() if (ws and ws.reviewed_at) else None,
+                "updated_at": ws.updated_at.isoformat() if (ws and ws.updated_at) else None,
             }
         })
 
@@ -1466,11 +1469,15 @@ class GSTR3BDraftSaveAPIView(APIView):
 
     def post(self, request, company_id):
         from django.core.exceptions import ValidationError
+        from django.db import transaction
+        from apps.gst.services.audit_service import GSTAuditService
+        import uuid
         company = get_company_or_404(request.user, company_id)
         period = request.data.get('period')
         reg_id = request.data.get('registration_id')
         reset_overrides = bool(request.data.get('reset', False))
         overrides = {} if reset_overrides else (request.data.get('overrides') or {})
+        expected_updated_at = request.data.get('expected_updated_at')
 
         if not period:
             return Response({"success": False, "error": "Return period is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -1503,27 +1510,53 @@ class GSTR3BDraftSaveAPIView(APIView):
         effective_data = applied["effective"]
         validation = applied["validation"]
 
-        ws = GSTWorkspaceService.get_or_create_workspace(
-            company=company,
-            registration=registration,
-            return_type='GSTR3B',
-            return_period=norm_period
-        )
-        ws.status = 'READY_FOR_REVIEW' if validation["is_valid"] else 'VALIDATION_REQUIRED'
-        ws.tax_liability_summary = effective_data.get("table_3_1", {})
-        ws.itc_summary = effective_data.get("table_4_itc", {})
-        ws.validation_error_count = len(validation["errors"])
-        ws.validation_warning_count = len(validation["warnings"])
-        ws.validation_errors = validation["errors"] + validation["warnings"]
-        ws.draft_payload = {
-            "calculated_baseline": baseline,
-            "manual_overrides": overrides,
-            "effective_data": effective_data,
-            "official_gstr3b_json": effective_data.get("official_gstr3b_json", {}),
-        }
-        ws.is_stale = False
-        ws.last_generated_at = timezone.now()
-        ws.save()
+        with transaction.atomic():
+            ws = GSTWorkspaceService.get_or_create_workspace(
+                company=company,
+                registration=registration,
+                return_type='GSTR3B',
+                return_period=norm_period
+            )
+            ws = GSTReturnWorkspace.objects.select_for_update().get(id=ws.id)
+            if expected_updated_at and ws.updated_at and str(expected_updated_at) != ws.updated_at.isoformat():
+                return Response({
+                    "success": False,
+                    "code": "CONFLICT",
+                    "error": "Draft was updated in another session. Please refresh before saving."
+                }, status=status.HTTP_409_CONFLICT)
+
+            ws.status = 'READY_FOR_REVIEW' if validation["is_valid"] else 'VALIDATION_REQUIRED'
+            ws.tax_liability_summary = effective_data.get("table_3_1", {})
+            ws.itc_summary = effective_data.get("table_4_itc", {})
+            ws.validation_error_count = len(validation["errors"])
+            ws.validation_warning_count = len(validation["warnings"])
+            ws.validation_errors = validation["errors"] + validation["warnings"]
+            ws.draft_payload = {
+                "calculated_baseline": baseline,
+                "manual_overrides": overrides,
+                "effective_data": effective_data,
+                "official_gstr3b_json": effective_data.get("official_gstr3b_json", {}),
+            }
+            ws.is_stale = False
+            ws.last_generated_at = timezone.now()
+            ws.save()
+
+        try:
+            GSTAuditService.log_action(
+                company=company,
+                gst_registration=registration,
+                action='GSTR3B_DRAFT_RESET' if reset_overrides else 'GSTR3B_DRAFT_SAVED',
+                correlation_id=str(uuid.uuid4()),
+                endpoint=request.path,
+                http_method='POST',
+                status_code=200,
+                is_success=True,
+                request_summary={"period": norm_period, "reset": reset_overrides},
+                response_summary={"status": ws.status, "workspace_id": str(ws.id)},
+                user=request.user,
+            )
+        except Exception:
+            pass
 
         return Response({
             "success": True,
@@ -1537,6 +1570,7 @@ class GSTR3BDraftSaveAPIView(APIView):
                 "status": ws.status,
                 "is_stale": ws.is_stale,
                 "last_generated_at": ws.last_generated_at.isoformat() if ws.last_generated_at else None,
+                "updated_at": ws.updated_at.isoformat() if ws.updated_at else None,
             }
         })
 

@@ -752,6 +752,7 @@ export const gstApi = {
       registration_id?: string;
       overrides?: Record<string, any>;
       reset?: boolean;
+      expected_updated_at?: string | null;
     }
   ) {
     const url = `${API_BASE_URL}/api/v1/gst/returns/gstr3b/${companyId}/save-draft/`;

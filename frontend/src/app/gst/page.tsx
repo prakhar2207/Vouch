@@ -316,6 +316,14 @@ export default function UnifiedGSTWorkspacePage() {
   }, [companyId]);
 
   useEffect(() => {
+    setOverviewData(null);
+    setGstr1Data(null);
+    setExceptionsData(null);
+    setReconData(null);
+    setGstr9Data(null);
+  }, [companyId, selectedRegId]);
+
+  useEffect(() => {
     fetchRegistrations();
   }, [fetchRegistrations]);
 
@@ -334,17 +342,19 @@ export default function UnifiedGSTWorkspacePage() {
     }
   }, [activeTab, selectedReturn, fetchGSTR1, fetchGSTR9, fetchReconciliation, fetchAuditLogs]);
 
-  const isGstr1Filed = useMemo(() => {
+  const gstr1Record = useMemo(() => {
     const [y, m] = selectedMonth.split("-");
     const alt1 = `${m}${y}`;
     const alt2 = `${y}-${m}`;
-    return filingRecords.some(
+    return filingRecords.find(
       (f: any) =>
         f.return_type === "GSTR1" &&
-        (f.status === "FILED" || f.status === "SUBMITTED") &&
         (f.return_period === periodContext.mmYYYY || f.return_period === periodContext.label || f.return_period === alt1 || f.return_period === alt2)
     );
   }, [filingRecords, periodContext, selectedMonth]);
+
+  const isGstr1Filed = gstr1Record?.status === "FILED";
+  const isGstr1Submitted = gstr1Record?.status === "SUBMITTED";
 
   const handleDownloadGSTR1JSON = () => {
     window.open(
@@ -834,8 +844,16 @@ export default function UnifiedGSTWorkspacePage() {
                   <div>
                     <div className="flex items-center gap-2">
                       <h3 className="text-base font-bold text-foreground">GSTR-1 Preparation &amp; Submission</h3>
-                      <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${isGstr1Filed ? STATUS_STYLE["Filed"] : STATUS_STYLE["Submission available"]}`}>
-                        {isGstr1Filed ? "Filed / Submitted" : "Ready"}
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                          isGstr1Filed
+                            ? STATUS_STYLE["Filed"]
+                            : isGstr1Submitted
+                            ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30"
+                            : STATUS_STYLE["Submission available"]
+                        }`}
+                      >
+                        {isGstr1Filed ? "Filed" : isGstr1Submitted ? "Submitted • Pending Portal EVC" : "Ready"}
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5">
