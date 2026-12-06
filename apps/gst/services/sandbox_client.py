@@ -727,15 +727,26 @@ class SandboxGSTClient:
         """
         fp = str(payload.get("fp") or payload.get("ret_period") or "").strip()
         if (not year or not month) and len(fp) == 6 and fp.isdigit():
-            month = fp[:2]
-            year = fp[2:]
+            # Support both MMYYYY (official GSTN) and YYYYMM (legacy GSTRReportService)
+            if fp[:2] in ("19", "20") and 1 <= int(fp[4:]) <= 12:
+                year = fp[:4]
+                month = fp[4:]
+                fp = f"{month}{year}"
+            else:
+                month = fp[:2]
+                year = fp[2:]
 
-        if not year or not month:
+        if not year or not month or not (1 <= int(month) <= 12):
             return {
                 "success": False,
                 "status_code": 400,
-                "error": "Return period (year and month) is required to upload GSTR-1.",
+                "error": "Return period (valid year and month) is required to upload GSTR-1.",
             }
+
+        month = str(month).zfill(2)
+        norm_fp = f"{month}{year}"
+        if isinstance(payload, dict) and payload.get("fp") != norm_fp:
+            payload = {**payload, "fp": norm_fp}
 
         hsn_data = (payload.get("hsn") or {}).get("data", []) if isinstance(payload.get("hsn"), dict) else []
         has_supplies = any([

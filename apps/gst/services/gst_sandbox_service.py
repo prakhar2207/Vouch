@@ -1225,7 +1225,11 @@ class GSTPortalService:
         gstr1_data = GSTRReportService.generate_gstr1(company, start_date, end_date)
         if taxpayer_gstin and isinstance(gstr1_data, dict):
             gstr1_data["gstin"] = taxpayer_gstin
-        period_val = gstr1_data.get("fp", "") or datetime.now().strftime("%m%Y")
+        period_val = str(gstr1_data.get("fp", "") or datetime.now().strftime("%m%Y")).strip()
+        if len(period_val) == 6 and period_val.isdigit() and period_val[:2] in ("19", "20") and 1 <= int(period_val[4:]) <= 12:
+            period_val = f"{period_val[4:]}{period_val[:4]}"
+            if isinstance(gstr1_data, dict):
+                gstr1_data["fp"] = period_val
         corr_id = f"TXN-G1-{uuid.uuid4().hex[:12].upper()}"
 
         b2b_list = gstr1_data.get('b2b', [])
