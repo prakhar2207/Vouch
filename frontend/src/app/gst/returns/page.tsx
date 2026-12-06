@@ -57,10 +57,16 @@ export default function GSTReturnCenterPage() {
     return "Q4";
   };
   
-  // Date states
-  const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
-  const [selectedQuarter, setSelectedQuarter] = useState<string>(getCurrentQuarter());
-  const [selectedYear, setSelectedYear] = useState<string>(getCurrentFYCode());
+  // Date states (initialized deterministically for SSR hydration, then synced to client clock/FY)
+  const [selectedMonth, setSelectedMonth] = useState<string>("2026-04"); // YYYY-MM
+  const [selectedQuarter, setSelectedQuarter] = useState<string>("Q1");
+  const [selectedYear, setSelectedYear] = useState<string>("2026-2027");
+
+  useEffect(() => {
+    setSelectedMonth((prev) => (prev === "2026-04" ? new Date().toISOString().slice(0, 7) : prev));
+    setSelectedQuarter(getCurrentQuarter());
+    setSelectedYear(getCurrentFYCode());
+  }, []);
 
   // Loading & Data states
   const [loading, setLoading] = useState(false);
@@ -377,9 +383,10 @@ export default function GSTReturnCenterPage() {
         { headers }
       );
       if (res.data.success) {
+        const ackRefId = res.data.reference_id || res.data.ref_id || res.data.provider_reference || "Submitted";
         setUploadAck(res.data);
         setPortalStep("success");
-        setFilingStatus(`✓ GSTR-1 for ${periodLabel} successfully transmitted to GST Portal API. Reference ID: ${res.data.reference_id}`);
+        setFilingStatus(`✓ GSTR-1 for ${periodLabel} successfully transmitted to GST Portal API. Reference ID: ${ackRefId}`);
         try {
           const filingsRes = await api.get(`/api/v1/gst/returns/mark-filed/${companyId}/`, { headers });
           setFilingRecords(filingsRes.data?.filings || []);
@@ -1630,7 +1637,9 @@ export default function GSTReturnCenterPage() {
                   <div className="p-4 bg-muted/40 border border-border rounded-xl space-y-2 text-left font-mono">
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Reference ID / ARN:</span>
-                      <span className="font-bold text-foreground">{uploadAck.reference_id}</span>
+                      <span className="font-bold text-foreground">
+                        {uploadAck.arn || uploadAck.reference_id || uploadAck.ref_id || uploadAck.provider_reference || "Submitted"}
+                      </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Portal Status:</span>
