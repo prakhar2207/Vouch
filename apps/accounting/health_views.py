@@ -15,6 +15,15 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
+def _require_finance_mutation_role(request, company):
+    """Restrict accounting corrections to company finance administrators."""
+    if not request.user.is_superuser and not request.user.companies.filter(
+        company=company, company__is_active=True, role__in=["OWNER", "ADMIN", "CA"]
+    ).exists():
+        from rest_framework.exceptions import PermissionDenied
+        raise PermissionDenied("A company owner, administrator, or CA is required.")
+
 class AccountingHealthAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -86,6 +95,7 @@ class FindingFixExecuteAPIView(APIView):
         Preserves complete accounting history and updates balances.
         """
         company = get_authorized_company(request)
+        _require_finance_mutation_role(request, company)
         finding = get_object_or_404(AccountingFinding, id=pk, company=company)
         client_key = request.data.get('client_key') or request.data.get('idempotency_key') or request.headers.get('X-Idempotency-Key')
         try:
@@ -105,6 +115,7 @@ class FindingRejectAPIView(APIView):
         Accountant rejects an AI suggestion with an optional reason.
         """
         company = get_authorized_company(request)
+        _require_finance_mutation_role(request, company)
         finding = get_object_or_404(AccountingFinding, id=pk, company=company)
         reason = request.data.get('reason', '')
         try:
@@ -124,6 +135,7 @@ class FindingEditAndExecuteAPIView(APIView):
         Accountant overrides suggested parameters and executes the fix.
         """
         company = get_authorized_company(request)
+        _require_finance_mutation_role(request, company)
         finding = get_object_or_404(AccountingFinding, id=pk, company=company)
         override_params = request.data.get('override_params', {})
         try:
@@ -143,6 +155,7 @@ class FindingReverseAPIView(APIView):
         Accountant reverses a previously applied AI fix, cancelling correction vouchers.
         """
         company = get_authorized_company(request)
+        _require_finance_mutation_role(request, company)
         finding = get_object_or_404(AccountingFinding, id=pk, company=company)
         try:
             res = FindingFixService.reverse_fix(finding, user=request.user)
