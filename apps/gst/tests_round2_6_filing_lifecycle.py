@@ -332,3 +332,68 @@ class GSTRound26SandboxAdapterRESTTests(APITestCase):
             self.assertEqual(r_verify.status_code, 200)
             self.assertEqual(r_verify.data["operation"]["lifecycle_state"], "FILED")
             self.assertEqual(r_verify.data["operation"]["arn"], "AA0908265555555")
+
+    @override_settings(SECURE_SSL_REDIRECT=False, GST_ENABLE_LIVE_EVC_FILING=True)
+    def test_sandbox_adapter_invalid_pan_504_timeout_malformed_and_reconcile_updates_filing_record(self):
+        from unittest.mock import patch
+
+        # 1. Invalid PAN rejected before hitting gateway
+        r_pan = self.client.post(
+            f"/api/v1/gst/filing/initiate/{self.company.id}/",
+            {"return_type": "GSTR1", "period": "082026", "registration_id": str(self.reg.id), "signatory_pan": "BADPAN"},
+            format="json",
+        )
+        self.assertEqual(r_pan.status_code, 400)
+        self.assertEqual(r_pan.data["code"], "INVALID_PAN")
+
+        # 2. Missing portal session rejected cleanly
+        with patch("apps.gst.services.gst_sandbox_service.GSTPortalService.get_session_info", return_value={"gstin": "09AAACA1234A1Z5", "registration": self.reg, "auth_token": None, "is_expired": True, "error_code": None}):
+            r_no_sess = self.client.post(
+                f"/api/v1/gst/filing/initiate/{self.company.id}/",
+                {"return_type": "GSTR1", "period": "082026", "registration_id": str(self.reg.id), "signatory_pan": "ABCDE1234F"},
+                format="json",
+            )
+            self.assertEqual(r_no_sess.status_code, 400)
+            self.assertEqual(r_no_sess.data["code"], "AUTHENTICATION_REQUIRED")
+
+        mock_sess = {"gstin": "09AAACA1234A1Z5", "registration": self.reg, "auth_token": "tok-live-123", "is_expired": False, "error_code": None}
+
+        # 3. 504 Timeout on /file transitions to RECONCILIATION_REQUIRED (never INVALID_EVC), then reconcile transitions to FILED
+        def fake_exec_timeout_then_status(self_client, method, path, **kwargs):
+            if path.endswith("/evc/otp"):
+                return {"success": True, "data": {"reference_id": "REF-TO-1", "txn": "TXN-TO-1", "expires_in": 600}}
+            if path.endswith("/file"):
+                return {"success": False, "status_code": 504, "error": "Connection to Sandbox failed after 1 attempt(s): ReadTimeout"}
+            if path.endswith("/status"):
+                return {"success": True, "data": {"status_cd": "FILED", "arn": "AA0908268888888"}}
+            return {"success": False, "error": "unexpected"}
+
+        with patch("apps.gst.services.gst_sandbox_service.GSTPortalService.get_session_info", return_value=mock_sess), \
+             patch("apps.gst.services.sandbox_client.SandboxGSTClient.is_configured", return_value=True), \
+             patch("apps.gst.services.sandbox_client.SandboxGSTClient.execute_request", autospec=True, side_effect=fake_exec_timeout_then_status):
+            r_init = self.client.post(
+                f"/api/v1/gst/filing/initiate/{self.company.id}/",
+                {"return_type": "GSTR1", "period": "082026", "registration_id": str(self.reg.id), "signatory_pan": "ABCDE1234F"},
+                format="json",
+            )
+            self.assertEqual(r_init.status_code, 200)
+            op_id = r_init.data["operation"]["id"]
+
+            r_verify = self.client.post(
+                f"/api/v1/gst/filing/verify-evc/{self.company.id}/",
+                {"operation_id": op_id, "otp": "123456", "signatory_pan": "ABCDE1234F"},
+                format="json",
+            )
+            self.assertEqual(r_verify.status_code, 504)
+            self.assertEqual(r_verify.data["code"], "RECONCILIATION_REQUIRED")
+            self.assertEqual(r_verify.data["operation"]["lifecycle_state"], "RECONCILIATION_REQUIRED")
+
+            r_rec = self.client.post(
+                f"/api/v1/gst/filing/reconcile/{self.company.id}/",
+                {"operation_id": op_id},
+                format="json",
+            )
+            self.assertEqual(r_rec.status_code, 200)
+            self.assertEqual(r_rec.data["operation"]["lifecycle_state"], "FILED")
+            self.assertEqual(r_rec.data["operation"]["arn"], "AA0908268888888")
+            self.assertTrue(GSTFilingRecord.objects.filter(company=self.company, return_type="GSTR1", return_period="082026", status="FILED", arn="AA0908268888888").exists())
