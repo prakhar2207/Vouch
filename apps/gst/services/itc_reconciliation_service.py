@@ -255,8 +255,18 @@ class ITCReconciliationService:
         total_taxable = Decimal('0.00')
         total_itc = Decimal('0.00')
 
-        # 6. Extract tables: B2B, B2BA, CDNR, CDNRA (supporting both direct and nested docdata payload structures)
-        data_root = json_data.get('data', json_data)
+        # 6. Extract tables: B2B, B2BA, CDNR, CDNRA (supporting single/multi-level 'data' and 'docdata' payload structures)
+        data_root = json_data
+        for _ in range(5):
+            if not isinstance(data_root, dict):
+                break
+            if any(k in data_root for k in ('docdata', 'b2b', 'b2ba', 'cdnr', 'cdnra')):
+                break
+            inner_data = data_root.get('data')
+            if isinstance(inner_data, dict):
+                data_root = inner_data
+            else:
+                break
         if not isinstance(data_root, dict):
             raise ValidationError("Invalid GSTR-2B payload structure: 'data' must be an object.")
         doc_root = data_root.get('docdata', data_root) if isinstance(data_root, dict) else json_data
@@ -300,7 +310,7 @@ class ITCReconciliationService:
                 orig_dt = cls.parse_date(inv.get('oidt'))
 
                 # Line item sums
-                items = inv.get('items', [])
+                items = inv.get('items') or inv.get('itms') or []
                 inv_txval = Decimal('0.00')
                 inv_iamt = Decimal('0.00')
                 inv_camt = Decimal('0.00')
@@ -429,7 +439,7 @@ class ITCReconciliationService:
                 orig_num = str(nt.get('ont_num', nt.get('oinum', ''))).strip()
                 orig_dt = cls.parse_date(nt.get('ont_dt', nt.get('oidt')))
 
-                items = nt.get('items', [])
+                items = nt.get('items') or nt.get('itms') or []
                 nt_txval = Decimal('0.00')
                 nt_iamt = Decimal('0.00')
                 nt_camt = Decimal('0.00')

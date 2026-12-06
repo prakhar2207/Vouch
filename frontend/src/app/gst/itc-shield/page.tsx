@@ -1355,7 +1355,7 @@ export default function VendorITCRiskShieldPage() {
                         Period-by-Period Sync Status
                       </h4>
                       <span className="text-[11px] text-muted-foreground">
-                        {periodResults.filter(p => p.status === 'SUCCESS').length} of {periodResults.length} periods synced
+                        {periodResults.filter(p => p.status === 'SUCCESS' || p.status === 'EMPTY_SUCCESS' || p.fetch_status === 'SUCCESS').length} of {periodResults.length} periods synced
                       </span>
                     </div>
 
