@@ -34,8 +34,8 @@ This remediation changes only frontend dependency metadata and documentation; ba
 
 ## GitHub and release state
 
-During this work, a fetch showed `origin/main` advanced from `41e5b206` to `4dbac9d`; the latter is a merge commit for PR #1. That merge happened remotely; this task did not merge or modify `main`. The original branch head `b021b34` is now an ancestor of current `main`. A new follow-up PR will therefore compare only the new remediation/docs commit(s) against current `main`.
+During this work, a fetch showed origin/main advanced from 41e5b206 to 4dbac9d; the latter is a merge commit for PR #1. That merge happened remotely; this task did not merge or modify main. The original branch head `b021b34` is now an ancestor of current main. The dependency fix commit is 9dff7abe9a970368c8e3527ba065bbea2a795ac8; current-main sync merge commit is d10dd0f366e6826fdabcc039584022b480f3e561.
 
-The previous GitHub connector attempt to create/convert PR #1 returned HTTP 403 (`Resource not accessible by integration`). PR #1 is now merged; this task has not created a new PR. The configured CI workflow runs on PRs to `main`, but its push filter does not include `codex/**`. Exact-head CI therefore requires opening a new Draft PR (or an authorized workflow dispatch). Do not treat the older run as satisfying this gate.
+The user declined opening a new PR. Compare URL: https://github.com/prakhar2207/Vouch/compare/main...codex/books-health-round2-3. The workflow runs for PRs to main, but its push filter excludes codex/**; therefore no exact-head run exists. The previous exact-head run is not evidence for the tar override.
 
 **Release decision:** NOT VERIFIED. Local dependency, frontend, and Capacitor checks pass, but the final pushed SHA has no Actions result yet. This report does not clear the branch for merge or release.

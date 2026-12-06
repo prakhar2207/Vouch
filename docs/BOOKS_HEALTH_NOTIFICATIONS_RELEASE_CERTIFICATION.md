@@ -4,7 +4,8 @@
 **Branch:** `codex/books-health-round2-3`
 **Baseline feature SHA:** `b021b34309538be45794081685b800e922eff81f`
 **Current base SHA observed:** `origin/main = 4dbac9d82c5b66b95d44f10de8d7667ea4400ccb`
-**Remediation SHA:** pending commit/push
+**Dependency fix commit:** `9dff7abe9a970368c8e3527ba065bbea2a795ac8`
+**Main sync merge commit:** `d10dd0f366e6826fdabcc039584022b480f3e561`
 **Review date:** 2026-12-06
 
 ## Scope and branch state
@@ -37,7 +38,7 @@ Original feature SHA `b021b34309538be45794081685b800e922eff81f` passed run [4766
 
 Backend source, migrations, test settings, database configuration, and the PostgreSQL workflow are unchanged by this patch, so the prior PostgreSQL evidence remains applicable to the unchanged backend as scoped by the request. A new workflow run is still mandatory for the final SHA, including dependency audit, tests, TypeScript, Next build, PostgreSQL, and Android tasks.
 
-The workflow's push filters exclude `codex/**`; a Draft PR to `main` triggers the checks. The connected GitHub API previously returned HTTP 403 when asked to create/convert a PR. PR #1 has since been merged remotely; this task has not created a new PR. A new Draft PR and its exact-head checks remain outstanding.
+The workflow's push filters exclude `codex/**`; a Draft PR to `main` triggers the checks. The connected GitHub API previously returned HTTP 403 when asked to create/convert a PR. PR #1 has since been merged remotely. The user declined creating a new PR. The current compare URL is https://github.com/prakhar2207/Vouch/compare/main...codex/books-health-round2-3. Exact-head Actions remains outstanding.
 
 See [CI evidence](BOOKS_HEALTH_ROUND_2_3_1_CI_EVIDENCE.md).
 
@@ -53,7 +54,7 @@ See [CI evidence](BOOKS_HEALTH_ROUND_2_3_1_CI_EVIDENCE.md).
 | Android Gradle compile on this Windows host | NOT VERIFIED (JDK unavailable) |
 | PostgreSQL for unchanged backend | PASS on prior exact feature head |
 | GitHub Actions on remediation SHA | NOT VERIFIED |
-| New Draft PR | NOT CREATED |
+| New Draft PR | NOT CREATED — user declined |
 | Merge/deploy/migration | NOT PERFORMED by this task |
 
 **Release status:** NOT VERIFIED. The branch is not yet cleared as READY FOR DRAFT PR REVIEW because exact-head GitHub Actions is outstanding. No merge, deployment, or production migration was performed.

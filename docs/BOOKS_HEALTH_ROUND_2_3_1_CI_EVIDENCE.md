@@ -4,7 +4,8 @@
 **Previous head:** `b021b34309538be45794081685b800e922eff81f`
 **Previous exact-head run:** [47662986454](https://github.com/prakhar2207/Vouch/actions/runs/47662986454), green before the `tar` override.
 **Current main observed:** `4dbac9d82c5b66b95d44f10de8d7667ea4400ccb`
-**New remediation SHA:** pending commit/push.
+**Dependency fix commit:** `9dff7abe9a970368c8e3527ba065bbea2a795ac8`.
+**Main sync merge commit:** `d10dd0f366e6826fdabcc039584022b480f3e561`.
 **Review date:** 2026-12-06
 
 ## Previous head evidence (historical only)
@@ -25,11 +26,10 @@ This is useful evidence for the unchanged Round 2.3 application code and Postgre
 | Next production build | PASS |
 | Capacitor Android sync | PASS |
 | Android Gradle APK/AAB compile | NOT VERIFIED locally (JDK unavailable) |
-| GitHub Actions for remediation SHA | NOT VERIFIED; no run yet |
+| GitHub Actions for remediation SHA | NOT VERIFIED; no run yet; no PR was opened at the user's direction; no PR was opened at the user's direction. |
 
 ## Required exact-head run
 
 The repository workflow `.github/workflows/stage-verification-ci.yml` has a PR trigger targeting `main` and a push filter for `main`, `feat/**`, `fix/**`, and `audit/**`. The remediation branch uses `codex/**`, so pushing alone does not trigger the workflow. The new follow-up Draft PR is needed to run the full backend/PostgreSQL and frontend/Android jobs. The GitHub connector's earlier PR write returned HTTP 403; no new PR has been created in this task.
 
 Record the new workflow run ID, exact head SHA, each job ID, and results here after GitHub confirms the new run. Until then the exact-head gate is **NOT VERIFIED** and the release decision remains **NOT VERIFIED**.
-
