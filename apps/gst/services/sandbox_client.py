@@ -712,14 +712,63 @@ class SandboxGSTClient:
     # ==========================================
     # 5. GSTR-1 & RETURNS
     # ==========================================
-    def save_gstr1(self, payload: Dict[str, Any], session_token: Optional[str] = None, user: Any = None) -> Dict[str, Any]:
+    def save_gstr1(
+        self,
+        payload: Dict[str, Any],
+        session_token: Optional[str] = None,
+        user: Any = None,
+        year: Optional[str] = None,
+        month: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
-        Uploads GSTR-1 outward supply payload to the GST portal via Sandbox:
-        POST /gst/compliance/tax-payer/gstrs/gstr-1
+        Uploads GSTR-1 outward supply payload (or initializes Nil GSTR-1) to the GST portal via Sandbox:
+        - Regular: POST /gst/compliance/tax-payer/gstrs/gstr-1/{year}/{month}
+        - Nil:     POST /gst/compliance/tax-payer/gstrs/gstr-1/{year}/{month}/new-proceed?is_nil=Y
         """
+        fp = str(payload.get("fp") or payload.get("ret_period") or "").strip()
+        if (not year or not month) and len(fp) == 6 and fp.isdigit():
+            month = fp[:2]
+            year = fp[2:]
+
+        if not year or not month:
+            return {
+                "success": False,
+                "status_code": 400,
+                "error": "Return period (year and month) is required to upload GSTR-1.",
+            }
+
+        hsn_data = (payload.get("hsn") or {}).get("data", []) if isinstance(payload.get("hsn"), dict) else []
+        has_supplies = any([
+            bool(payload.get("b2b")),
+            bool(payload.get("b2cs")),
+            bool(payload.get("b2cl")),
+            bool(payload.get("cdnr")),
+            bool(payload.get("cdnur")),
+            bool(payload.get("exp")),
+            bool(payload.get("at")),
+            bool(payload.get("txpd")),
+            bool(hsn_data),
+        ])
+
+        if not has_supplies:
+            nil_payload = {
+                "gstin": payload.get("gstin") or "",
+                "ret_period": fp or f"{str(month).zfill(2)}{year}",
+            }
+            return self.execute_request(
+                method='POST',
+                path=f'/gst/compliance/tax-payer/gstrs/gstr-1/{year}/{month}/new-proceed',
+                params={"is_nil": "Y"},
+                payload=nil_payload,
+                custom_session_token=session_token,
+                action='GSTR1_SUBMIT',
+                user=user,
+                allow_retries=False
+            )
+
         return self.execute_request(
             method='POST',
-            path='/gst/compliance/tax-payer/gstrs/gstr-1',
+            path=f'/gst/compliance/tax-payer/gstrs/gstr-1/{year}/{month}',
             payload=payload,
             custom_session_token=session_token,
             action='GSTR1_SUBMIT',

@@ -1223,6 +1223,8 @@ class GSTPortalService:
 
         # 3. Compile official GSTR-1 payload from vouchers
         gstr1_data = GSTRReportService.generate_gstr1(company, start_date, end_date)
+        if taxpayer_gstin and isinstance(gstr1_data, dict):
+            gstr1_data["gstin"] = taxpayer_gstin
         period_val = gstr1_data.get("fp", "") or datetime.now().strftime("%m%Y")
         corr_id = f"TXN-G1-{uuid.uuid4().hex[:12].upper()}"
 
@@ -1331,6 +1333,8 @@ class GSTPortalService:
 
         # 8. Success: Provider accepted submission
         resp_data = res.get("data") or {}
+        if isinstance(resp_data, dict) and isinstance(resp_data.get("data"), dict) and not resp_data.get("reference_id") and not resp_data.get("ref_id"):
+            resp_data = resp_data["data"]
         provider_ref = resp_data.get("reference_id") or resp_data.get("ref_id") or corr_id
         gov_arn = resp_data.get("arn") or ""  # Only authentic government ARN
 
