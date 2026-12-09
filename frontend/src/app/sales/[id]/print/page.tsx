@@ -1924,18 +1924,24 @@ export default function PrintInvoicePage() {
               display: flex !important;
               flex-direction: column !important;
             }
+            #invoice-sheet .border-black,
+            .invoice-print-sheet .border-black {
+              border-color: #000000 !important;
+            }
             #invoice-sheet .invoice-items-table-container,
             .invoice-print-sheet .invoice-items-table-container {
-              flex: 1 1 0% !important;
+              flex: 1 1 auto !important;
               min-height: 40px !important;
               display: flex !important;
               flex-direction: column !important;
-              overflow: hidden !important;
+              border-bottom: 1px solid #000000 !important;
+              overflow: visible !important;
             }
             #invoice-sheet .invoice-items-table-container table,
             .invoice-print-sheet .invoice-items-table-container table {
               width: 100% !important;
               height: 100% !important;
+              flex: 1 1 auto !important;
               display: table !important;
               border-collapse: collapse !important;
             }
@@ -1949,7 +1955,12 @@ export default function PrintInvoicePage() {
             }
             #invoice-sheet .invoice-items-table-container tr.filler-row,
             .invoice-print-sheet .invoice-items-table-container tr.filler-row {
-              height: auto !important;
+              height: 100% !important;
+            }
+            #invoice-sheet .invoice-items-table-container tr.filler-row td,
+            .invoice-print-sheet .invoice-items-table-container tr.filler-row td {
+              height: 100% !important;
+              border-color: #000000 !important;
             }
             `
           }
