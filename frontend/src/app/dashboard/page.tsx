@@ -18,6 +18,7 @@ import {
 } from "@/lib/analytics/analytics-engine";
 import { pullIncrementalChanges, executeClientOutboxSync } from "@/lib/sync/sync-worker";
 import { offlineDb } from "@/lib/db/offlineDb";
+import { getCompanyFeatureEntitlements } from "@/lib/billing/entitlements";
 import {
   Plus,
   Sparkles,
@@ -381,21 +382,24 @@ export default function Dashboard() {
               setSyncMessage("Updating local books...");
             }
             
-            // Also refresh canonical forecast from server if online in the background
-            api.get(`/api/v1/analytics/forecast/${validCid}/?days=30&company_id=${validCid}`, {
-              headers: { "X-Company-ID": validCid },
-              timeout: 10000,
-            }).then((fRes) => {
-              if (isMounted && fRes.data?.success && fRes.data.data) {
-                const cloudForecast = { ...fRes.data.data, is_cloud_authoritative: true };
-                setForecast(cloudForecast);
-                if (typeof localStorage !== "undefined") {
-                  try {
-                    localStorage.setItem(`vouch_authoritative_forecast_${validCid}_30`, JSON.stringify(cloudForecast));
-                  } catch (e) {}
+            // Also refresh canonical forecast from server if online and entitled in the background
+            getCompanyFeatureEntitlements(validCid).then((features) => {
+              if (!isMounted || features.bi_sales_forecast !== true) return;
+              api.get(`/api/v1/analytics/forecast/${validCid}/?days=30&company_id=${validCid}`, {
+                headers: { "X-Company-ID": validCid },
+                timeout: 10000,
+              }).then((fRes) => {
+                if (isMounted && fRes.data?.success && fRes.data.data) {
+                  const cloudForecast = { ...fRes.data.data, is_cloud_authoritative: true };
+                  setForecast(cloudForecast);
+                  if (typeof localStorage !== "undefined") {
+                    try {
+                      localStorage.setItem(`vouch_authoritative_forecast_${validCid}_30`, JSON.stringify(cloudForecast));
+                    } catch (e) {}
+                  }
                 }
-              }
-            }).catch(() => {});
+              }).catch(() => {});
+            });
 
             pullIncrementalChanges(validCid, (msg) => {
               if (isMounted) setSyncMessage(msg);

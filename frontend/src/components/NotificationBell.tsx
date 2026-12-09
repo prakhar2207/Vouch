@@ -177,9 +177,17 @@ export function NotificationBell() {
       await api.post(`/api/v1/notifications/subscribe/`, subscription.toJSON());
       setPushEnabled(true);
       toast.success("Push notifications enabled!");
-    } catch (e) {
-      console.error("Failed to subscribe:", e);
-      toast.error("Failed to enable notifications. Please check browser permissions.");
+    } catch (e: any) {
+      if (e?.name === "AbortError") {
+        console.warn("Push subscription aborted by browser push service:", e?.message || e);
+        toast.error(
+          "Push service unavailable",
+          "Your browser's push service rejected registration (common in private windows or restricted networks). In-app alerts remain active."
+        );
+      } else {
+        console.error("Failed to subscribe:", e);
+        toast.error("Failed to enable notifications. Please check browser permissions.");
+      }
     }
   };
 

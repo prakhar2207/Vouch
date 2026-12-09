@@ -28,6 +28,7 @@ import DashboardLayout from "@/components/DashboardLayout";
 import { useCompany } from "@/context/CompanyContext";
 import { useFinancialYear } from "@/context/FinancialYearContext";
 import { LocalAnalyticsEngine } from "@/lib/analytics/analytics-engine";
+import { getCompanyFeatureEntitlements } from "@/lib/billing/entitlements";
 import { useToast } from "@/context/ToastContext";
 import PurchaseOrderDraftModal, { POOrderItem } from "@/components/modals/PurchaseOrderDraftModal";
 import ItemHistoryModal from "@/components/modals/ItemHistoryModal";
@@ -335,19 +336,26 @@ function AnalyticsHubContent() {
           setLoading(false);
         }
 
-        // 2. Refresh from remote API if online
+        // 2. Refresh from remote API if online and entitled
         if (typeof navigator !== "undefined" && navigator.onLine) {
           const token = getAccessToken();
           const headers = { Authorization: `Bearer ${token}`, "X-Company-ID": validCid };
+          const features = await getCompanyFeatureEntitlements(validCid);
 
           const [forecastRes, rfmRes, insightsRes] = await Promise.allSettled([
-            axios.get(`${API_BASE_URL}/api/v1/analytics/forecast/${validCid}/?days=${forecastDays}&company_id=${validCid}`, { headers }),
-            axios.get(`${API_BASE_URL}/api/v1/analytics/rfm/${validCid}/`, { headers }),
-            axios.get(`${API_BASE_URL}/api/v1/analytics/insights/${validCid}/`, { headers }),
+            features.bi_sales_forecast === true
+              ? axios.get(`${API_BASE_URL}/api/v1/analytics/forecast/${validCid}/?days=${forecastDays}&company_id=${validCid}`, { headers })
+              : Promise.resolve(null),
+            features.bi_rfm_segmentation === true
+              ? axios.get(`${API_BASE_URL}/api/v1/analytics/rfm/${validCid}/`, { headers })
+              : Promise.resolve(null),
+            features.bi_sales_timeline === true
+              ? axios.get(`${API_BASE_URL}/api/v1/analytics/insights/${validCid}/`, { headers })
+              : Promise.resolve(null),
           ]);
 
           if (isMounted) {
-            if (forecastRes.status === "fulfilled" && forecastRes.value.data?.success) {
+            if (forecastRes.status === "fulfilled" && forecastRes.value?.data?.success) {
               const cloudForecast = { ...forecastRes.value.data.data, is_cloud_authoritative: true };
               setForecast(cloudForecast);
               if (typeof localStorage !== "undefined") {
@@ -356,10 +364,10 @@ function AnalyticsHubContent() {
                 } catch (e) {}
               }
             }
-            if (rfmRes.status === "fulfilled" && rfmRes.value.data?.success) {
+            if (rfmRes.status === "fulfilled" && rfmRes.value?.data?.success) {
               setRfmData(rfmRes.value.data.data || []);
             }
-            if (insightsRes.status === "fulfilled" && insightsRes.value.data?.success) {
+            if (insightsRes.status === "fulfilled" && insightsRes.value?.data?.success) {
               const remote = insightsRes.value.data.data;
               setInsights((prev: any) => ({
                 ...prev,
