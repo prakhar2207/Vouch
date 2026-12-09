@@ -233,7 +233,7 @@ class BankTransactionListAPIView(APIView):
             except (ValueError, TypeError, AttributeError):
                 pass
 
-        # Multi-field search (narration, description, reference, party name, or amount)
+        # Multi-field search (narration, description, reference, party name, voucher, or amount)
         search = request.query_params.get('search')
         if search and search.strip():
             s = search.strip()
@@ -241,13 +241,16 @@ class BankTransactionListAPIView(APIView):
                 Q(normalized_narration__icontains=s) |
                 Q(description__icontains=s) |
                 Q(reference_number__icontains=s) |
-                Q(matched_party__name__icontains=s)
+                Q(matched_party__name__icontains=s) |
+                Q(matched_voucher__voucher_number__icontains=s) |
+                Q(bank_ledger__name__icontains=s)
             )
             # Check if search is numeric amount
-            clean_amt = s.replace(',', '').replace('₹', '').replace(' ', '')
+            clean_amt = s.replace(',', '').replace('₹', '').replace('+', '').replace('-', '').replace(' ', '')
             try:
-                amt_val = Decimal(clean_amt)
-                search_filter |= Q(debit_amount=amt_val) | Q(credit_amount=amt_val)
+                if clean_amt:
+                    amt_val = Decimal(clean_amt)
+                    search_filter |= Q(debit_amount=amt_val) | Q(credit_amount=amt_val)
             except Exception:
                 pass
             qs = qs.filter(search_filter)
@@ -255,7 +258,7 @@ class BankTransactionListAPIView(APIView):
         # Pagination
         try:
             page = max(1, int(request.query_params.get('page', 1)))
-            page_size = min(100, max(1, int(request.query_params.get('page_size', 50))))
+            page_size = min(500, max(1, int(request.query_params.get('page_size', 50))))
         except ValueError:
             page = 1
             page_size = 50
