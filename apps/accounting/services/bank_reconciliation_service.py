@@ -1408,19 +1408,38 @@ class BankReconciliationService:
     def restore_transaction(cls, bank_tx: BankTransaction, user=None) -> Dict[str, Any]:
         """
         Audited restoration of a previously excluded bank transaction.
+        If its parent statement_import is marked excluded, un-excludes the parent import
+        (preserving any sibling rows that are individually excluded) so the restored
+        transaction is actually visible in the active workspace.
         """
-        if not bank_tx.is_excluded:
+        imp = bank_tx.statement_import
+        parent_excluded = bool(imp and imp.is_excluded)
+
+        if not bank_tx.is_excluded and not parent_excluded:
             return {
                 "status": "SUCCESS",
                 "message": "Transaction is already active in books."
             }
 
-        bank_tx.is_excluded = False
-        bank_tx.status = 'UNRESOLVED'
-        bank_tx.exclusion_reason = None
-        bank_tx.excluded_at = None
-        bank_tx.excluded_by = None
-        bank_tx.save(update_fields=['is_excluded', 'status', 'exclusion_reason', 'excluded_at', 'excluded_by', 'updated_at'])
+        if parent_excluded:
+            # Ensure sibling rows with status='EXCLUDED' stay excluded when un-excluding the import
+            imp.transactions.filter(status='EXCLUDED', is_excluded=False).exclude(id=bank_tx.id).update(
+                is_excluded=True
+            )
+            imp.is_excluded = False
+            imp.exclusion_reason = None
+            imp.excluded_at = None
+            imp.excluded_by = None
+            imp.save(update_fields=['is_excluded', 'exclusion_reason', 'excluded_at', 'excluded_by'])
+
+        if bank_tx.is_excluded or bank_tx.status == 'EXCLUDED':
+            bank_tx.is_excluded = False
+            if bank_tx.status == 'EXCLUDED':
+                bank_tx.status = 'UNRESOLVED'
+            bank_tx.exclusion_reason = None
+            bank_tx.excluded_at = None
+            bank_tx.excluded_by = None
+            bank_tx.save(update_fields=['is_excluded', 'status', 'exclusion_reason', 'excluded_at', 'excluded_by', 'updated_at'])
 
         AuditService.log_action(
             company=bank_tx.company,

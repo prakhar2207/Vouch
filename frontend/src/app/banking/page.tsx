@@ -38,6 +38,7 @@ import {
   BankTransactionCard,
   BankingModalsContainer,
 } from "@/components/banking";
+import type { DirectionFilter } from "@/components/banking/ReconciliationStatsBar";
 
 const isValidId = (id: unknown): id is string =>
   typeof id === "string" && id.trim() !== "" && id !== "undefined" && id !== "null";
@@ -71,6 +72,9 @@ export default function BankingPage() {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<BankingActiveTab>("UNRESOLVED");
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [directionFilter, setDirectionFilter] = useState<DirectionFilter>("ALL");
+  const [filterStartDate, setFilterStartDate] = useState<string>("");
+  const [filterEndDate, setFilterEndDate] = useState<string>("");
 
   // Upload Modal State
   const [isUploadOpen, setIsUploadOpen] = useState<boolean>(false);
@@ -189,14 +193,14 @@ export default function BankingPage() {
       }
       fetchTimeoutRef.current = setTimeout(() => {
         fetchTransactionsAndSummary();
-      }, 150);
+      }, 250);
     }
     return () => {
       if (fetchTimeoutRef.current) {
         clearTimeout(fetchTimeoutRef.current);
       }
     };
-  }, [companyId, selectedBankId, activeTab, activeFY?.id, fromDate, toDate]);
+  }, [companyId, selectedBankId, activeTab, activeFY?.id, fromDate, toDate, searchQuery, directionFilter, filterStartDate, filterEndDate]);
 
   const getHeaders = () => {
     const token = getAccessToken();
@@ -303,21 +307,27 @@ export default function BankingPage() {
     if (isManualRefresh) setRefreshing(true);
     try {
       const headers = getHeaders();
-      const params: any = { company_id: companyId };
+      const params: any = { company_id: companyId, page_size: 500 };
       if (selectedBankId) {
         params.bank_ledger_id = selectedBankId;
       }
       if (activeTab !== "ALL") {
         params.status = activeTab;
       }
+      if (searchQuery.trim()) {
+        params.search = searchQuery.trim();
+      }
+      if (directionFilter !== "ALL") {
+        params.direction = directionFilter;
+      }
       if (activeFY?.id) {
         params.financial_year_id = activeFY.id;
       }
-      if (effectiveStartDate) {
-        params.start_date = effectiveStartDate;
+      if (filterStartDate || effectiveStartDate) {
+        params.start_date = filterStartDate || effectiveStartDate;
       }
-      if (effectiveEndDate) {
-        params.end_date = effectiveEndDate;
+      if (filterEndDate || effectiveEndDate) {
+        params.end_date = filterEndDate || effectiveEndDate;
       }
 
       if (typeof window !== "undefined" && !navigator.onLine && selectedBankId) {
@@ -1165,20 +1175,59 @@ export default function BankingPage() {
   };
 
   const filteredTransactions = useMemo(() => {
-    if (!searchQuery.trim()) return transactions;
-    const q = searchQuery.toLowerCase();
-    return transactions.filter(
-      (tx) =>
+    const q = searchQuery.trim().toLowerCase();
+    const cleanNumericQ = q.replace(/[₹,+\-\s]/g, "");
+    const hasNumericQ = cleanNumericQ.length > 0 && /^\d+(\.\d*)?$/.test(cleanNumericQ);
+
+    return transactions.filter((tx) => {
+      if (directionFilter === "IN" && !(parseFloat(tx.credit_amount || "0") > 0)) {
+        return false;
+      }
+      if (directionFilter === "OUT" && !(parseFloat(tx.debit_amount || "0") > 0)) {
+        return false;
+      }
+      if (filterStartDate && (tx.transaction_date || "") < filterStartDate) {
+        return false;
+      }
+      if (filterEndDate && (tx.transaction_date || "") > filterEndDate) {
+        return false;
+      }
+      if (!q) return true;
+
+      const dateStr = tx.transaction_date || "";
+      const [yyyy, mm, dd] = dateStr.split("-");
+      const ddmmyyyy = yyyy && mm && dd ? `${dd}-${mm}-${yyyy}` : "";
+      const prettyDate = dateStr
+        ? new Date(`${dateStr}T00:00:00`).toLocaleDateString("en-IN", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+          }).toLowerCase()
+        : "";
+
+      const debitRaw = (tx.debit_amount ?? "").replace(/,/g, "");
+      const creditRaw = (tx.credit_amount ?? "").replace(/,/g, "");
+      const balRaw = (tx.balance ?? "").replace(/,/g, "");
+
+      return (
         (tx.description ?? "").toLowerCase().includes(q) ||
         (tx.normalized_narration ?? "").toLowerCase().includes(q) ||
-        ((tx.reference_number ?? "").toLowerCase().includes(q)) ||
-        (tx.matched_party?.name ? tx.matched_party.name.toLowerCase().includes(q) : false) ||
-        (tx.debit_amount ?? "").includes(q) ||
-        (tx.credit_amount ?? "").includes(q) ||
-        (tx.balance ? tx.balance.includes(q) : false) ||
-        (tx.exclusion_reason ? tx.exclusion_reason.toLowerCase().includes(q) : false)
-    );
-  }, [transactions, searchQuery]);
+        (tx.reference_number ?? "").toLowerCase().includes(q) ||
+        (tx.matched_party?.name ?? "").toLowerCase().includes(q) ||
+        (tx.matched_voucher?.voucher_number ?? "").toLowerCase().includes(q) ||
+        (tx.bank_ledger?.name ?? "").toLowerCase().includes(q) ||
+        (tx.status ?? "").toLowerCase().includes(q) ||
+        (tx.exclusion_reason ?? "").toLowerCase().includes(q) ||
+        dateStr.toLowerCase().includes(q) ||
+        ddmmyyyy.includes(q) ||
+        prettyDate.includes(q) ||
+        debitRaw.includes(q) ||
+        creditRaw.includes(q) ||
+        balRaw.includes(q) ||
+        (hasNumericQ && (debitRaw.includes(cleanNumericQ) || creditRaw.includes(cleanNumericQ) || balRaw.includes(cleanNumericQ)))
+      );
+    });
+  }, [transactions, searchQuery, directionFilter, filterStartDate, filterEndDate]);
 
   const customerAndSupplierLedgers = useMemo(() => {
     return allLedgers.filter((l) => {
@@ -1397,6 +1446,14 @@ export default function BankingPage() {
           onTabChange={setActiveTab}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
+          directionFilter={directionFilter}
+          onDirectionChange={setDirectionFilter}
+          filterStartDate={filterStartDate}
+          onStartDateChange={setFilterStartDate}
+          filterEndDate={filterEndDate}
+          onEndDateChange={setFilterEndDate}
+          totalCount={transactions.length}
+          filteredCount={filteredTransactions.length}
           onBulkResolve={handleBulkResolve}
           isBulkResolving={isBulkResolving}
         />
@@ -1431,7 +1488,9 @@ export default function BankingPage() {
                  "No Transactions Found"}
               </h3>
               <p className="text-xs text-muted-foreground max-w-xs mx-auto mt-1.5">
-                {transactions.length === 0 && activeFY
+                {searchQuery.trim() || directionFilter !== "ALL" || filterStartDate || filterEndDate
+                  ? "No transactions match your search or filter criteria."
+                  : transactions.length === 0 && activeFY
                   ? `No bank transactions recorded for FY ${activeFY.code} (${activeFY.start_date} to ${activeFY.end_date}). Upload a statement or switch financial years.`
                   : activeTab === "UNRESOLVED"
                   ? "There are no transactions requiring your attention. Upload a new statement to import more."
@@ -1444,15 +1503,25 @@ export default function BankingPage() {
                   : "No transactions match your search or filter criteria."}
               </p>
             </div>
-            {(activeTab === "UNRESOLVED" || activeTab === "NEEDS_REVIEW" || activeTab === "ALL") && (
-              <button
-                onClick={() => setIsUploadOpen(true)}
-                className="px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-bold hover:bg-primary/90 transition-all cursor-pointer inline-flex items-center gap-2 shadow-sm"
-              >
-                <UploadCloud className="w-4 h-4" />
-                <span>Upload Statement</span>
-              </button>
-            )}
+            <div className="flex items-center justify-center gap-2 flex-wrap">
+              {activeTab !== "ALL" && (searchQuery.trim() || directionFilter !== "ALL" || filterStartDate || filterEndDate) && (
+                <button
+                  onClick={() => setActiveTab("ALL")}
+                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-2 shadow-sm"
+                >
+                  <span>Search Across All Tabs</span>
+                </button>
+              )}
+              {(activeTab === "UNRESOLVED" || activeTab === "NEEDS_REVIEW" || activeTab === "ALL") && (
+                <button
+                  onClick={() => setIsUploadOpen(true)}
+                  className="px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-bold hover:bg-primary/90 transition-all cursor-pointer inline-flex items-center gap-2 shadow-sm"
+                >
+                  <UploadCloud className="w-4 h-4" />
+                  <span>Upload Statement</span>
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="space-y-2">
