@@ -140,3 +140,9 @@ class TallyMigrationServiceTests(TestCase):
         self.assertEqual(preview["valid_records"], 1)
         self.assertEqual(len(preview["preview_samples"]), 1)
         self.assertEqual(preview["preview_samples"][0]["name"], "Acme Traders")
+
+        exec_res = UniversalImportService.execute_import(parsed, self.company, self.user)
+        self.assertTrue(exec_res["success"])
+        self.assertGreaterEqual(exec_res["created_count"], 1)
+        self.assertEqual(exec_res["skipped_count"], 0)
+        self.assertGreaterEqual(exec_res["total_processed"], 1)

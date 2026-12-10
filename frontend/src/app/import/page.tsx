@@ -225,7 +225,7 @@ function UniversalImportContent() {
 
     try {
       let totalCreated = 0;
-      let totalUpdated = 0;
+      let totalMerged = 0;
       let totalSkipped = 0;
       const allErrors: string[] = [];
       let lastResData: any = null;
@@ -260,7 +260,7 @@ function UniversalImportContent() {
 
         lastResData = res.data;
         totalCreated += Number(res.data.created_count || 0);
-        totalUpdated += Number(res.data.updated_count || 0);
+        totalMerged += Number(res.data.merged_count ?? res.data.updated_count ?? 0);
         totalSkipped += Number(res.data.skipped_count || 0);
         if (Array.isArray(res.data.errors)) {
           allErrors.push(...res.data.errors);
@@ -273,10 +273,11 @@ function UniversalImportContent() {
               ...(lastResData || {}),
               success: true,
               created_count: totalCreated,
-              updated_count: totalUpdated,
+              merged_count: totalMerged,
               skipped_count: totalSkipped,
+              total_processed: totalCreated + totalMerged + totalSkipped,
               errors: allErrors.slice(0, 20),
-              message: `Imported ${totalCreated} records across ${filesToImport.length} Tally XML chunks (${totalUpdated} updated, ${totalSkipped} skipped).`,
+              message: `Imported ${totalCreated} records across ${filesToImport.length} Tally XML chunks (${totalMerged} merged, ${totalSkipped} skipped).`,
             }
           : lastResData;
 
@@ -409,7 +410,7 @@ function UniversalImportContent() {
               </div>
               <div className="bg-card p-3 rounded-xl border border-border/40 text-center">
                 <div className="text-2xl font-bold font-mono text-foreground">
-                  {importSuccess.total_processed ?? (importSuccess.created_count + importSuccess.merged_count)}
+                  {importSuccess.total_processed ?? ((importSuccess.created_count ?? 0) + (importSuccess.merged_count ?? 0))}
                 </div>
                 <div className="text-[11px] text-muted-foreground mt-0.5">Total Processed</div>
               </div>

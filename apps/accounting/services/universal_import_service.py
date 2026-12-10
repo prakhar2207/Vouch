@@ -696,7 +696,31 @@ class UniversalImportService:
         """
         # If Tally XML full migration
         if parsed_info.get("platform") == "TALLY" and parsed_info.get("file_type") == "XML":
-            return TallyMigrationService.execute_migration(parsed_info["data"], company, user)
+            tally_data = parsed_info.get("data") or {}
+            res = TallyMigrationService.execute_migration(tally_data, company, user)
+            if res.get("success"):
+                rc = (res.get("report") or {}).get("records_created") or {}
+                total_input = (
+                    len(tally_data.get("ledgers", []))
+                    + len(tally_data.get("stock_items", []))
+                    + len(tally_data.get("vouchers", []))
+                )
+                created_primary = (
+                    int(rc.get("ledgers", 0))
+                    + int(rc.get("products", 0))
+                    + int(rc.get("vouchers", 0))
+                )
+                merged_existing = max(0, total_input - created_primary)
+                res["created_count"] = created_primary + int(rc.get("groups", 0))
+                res["merged_count"] = merged_existing
+                res["skipped_count"] = 0
+                res["total_processed"] = max(total_input, res["created_count"] + merged_existing)
+                res["message"] = (
+                    f"Tally XML migration complete: {rc.get('groups', 0)} groups, "
+                    f"{rc.get('ledgers', 0)} ledgers, {rc.get('products', 0)} items, "
+                    f"{rc.get('vouchers', 0)} vouchers created ({merged_existing} existing matched)."
+                )
+            return res
 
         entity_type = parsed_info.get("entity_type", "PARTIES")
         rows = parsed_info.get("data", [])
