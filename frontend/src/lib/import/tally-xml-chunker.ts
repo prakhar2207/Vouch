@@ -1,5 +1,5 @@
-export const DEFAULT_XML_CHUNK_THRESHOLD_BYTES = 20 * 1024 * 1024; // 20 MB
-export const DEFAULT_XML_MAX_CHUNK_BYTES = 15 * 1024 * 1024; // 15 MB UTF-8 per chunk
+export const DEFAULT_XML_CHUNK_THRESHOLD_BYTES = 5 * 1024 * 1024; // 5 MB
+export const DEFAULT_XML_MAX_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB UTF-8 per chunk
 const READ_SLICE_BYTES = 4 * 1024 * 1024; // 4 MB aligned streaming slices
 
 const DEFAULT_TALLY_PREFIX =
@@ -83,10 +83,23 @@ export async function splitTallyXmlFileIntoChunks(
 
   let buffer = "";
   let envelopePrefix: string | null = null;
+  let prefixBytes = 0;
+  let matchingSuffix = DEFAULT_TALLY_SUFFIX;
+  let suffixBytes = encoder.encode(DEFAULT_TALLY_SUFFIX).byteLength;
   let currentMessages: string[] = [];
   let currentBytes = 0;
   let totalMessagesFound = 0;
   const rawChunks: string[][] = [];
+
+  const buildMatchingSuffix = (prefix: string): string => {
+    const upper = prefix.toUpperCase();
+    const parts: string[] = [];
+    if (upper.includes("<REQUESTDATA")) parts.push("</REQUESTDATA>");
+    if (upper.includes("<IMPORTDATA")) parts.push("</IMPORTDATA>");
+    if (upper.includes("<BODY")) parts.push("</BODY>");
+    if (upper.includes("<ENVELOPE")) parts.push("</ENVELOPE>");
+    return parts.length > 0 ? parts.join("") : DEFAULT_TALLY_SUFFIX;
+  };
 
   const flushChunk = () => {
     if (currentMessages.length === 0) return;
@@ -108,6 +121,9 @@ export async function splitTallyXmlFileIntoChunks(
           /(<\?xml[^>]*encoding\s*=\s*["'])[^"']+(["'][^>]*\?>)/i,
           "$1UTF-8$2"
         );
+        prefixBytes = encoder.encode(envelopePrefix).byteLength;
+        matchingSuffix = buildMatchingSuffix(envelopePrefix);
+        suffixBytes = encoder.encode(matchingSuffix).byteLength;
         buffer = buffer.slice(firstMsgIdx);
       } else {
         // Keep a small overlap in case "<TALLYMESSAGE" spans a slice boundary
@@ -147,8 +163,6 @@ export async function splitTallyXmlFileIntoChunks(
       totalMessagesFound++;
 
       const msgByteLen = encoder.encode(msgXml).byteLength + 1;
-      const prefixBytes = encoder.encode(envelopePrefix || DEFAULT_TALLY_PREFIX).byteLength;
-      const suffixBytes = encoder.encode(DEFAULT_TALLY_SUFFIX).byteLength;
 
       if (
         currentMessages.length > 0 &&
@@ -170,9 +184,9 @@ export async function splitTallyXmlFileIntoChunks(
   }
 
   const finalPrefix = envelopePrefix || DEFAULT_TALLY_PREFIX;
-  // Reconstruct the true closing tags from the tail if present, otherwise standard Tally suffix
+  // Reconstruct the true closing tags from the tail if present, otherwise matched suffix
   const tailCloseIdx = buffer.search(/<\/REQUESTDATA\s*>/i);
-  const finalSuffix = tailCloseIdx !== -1 ? buffer.slice(tailCloseIdx) : DEFAULT_TALLY_SUFFIX;
+  const finalSuffix = tailCloseIdx !== -1 ? buffer.slice(tailCloseIdx) : matchingSuffix;
 
   const baseName = file.name.replace(/\.xml$/i, "");
   return rawChunks.map((msgs, idx) => {

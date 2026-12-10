@@ -19,8 +19,8 @@ function encodeUtf16LeWithBom(str: string): Uint8Array {
 
 describe("Client-side Tally XML Chunker", () => {
   it("flags only .xml files above threshold for chunking", () => {
-    assert.equal(shouldChunkXmlFile({ name: "Master.xml", size: 25 * 1024 * 1024 }), true);
-    assert.equal(shouldChunkXmlFile({ name: "Master.xml", size: 5 * 1024 * 1024 }), false);
+    assert.equal(shouldChunkXmlFile({ name: "Master.xml", size: 6 * 1024 * 1024 }), true);
+    assert.equal(shouldChunkXmlFile({ name: "Master.xml", size: 2 * 1024 * 1024 }), false);
     assert.equal(shouldChunkXmlFile({ name: "Parties.xlsx", size: 25 * 1024 * 1024 }), false);
   });
 

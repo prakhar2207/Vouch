@@ -481,7 +481,7 @@ function UniversalImportContent() {
                   {analyzing ? (chunkProgress || "Analyzing File Structure...") : "Drop your export file here"}
                 </h3>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Supports Tally XML (auto-chunked &gt;20 MB), Vyapar / myBillBook / Zoho Excel reports, or custom CSV
+                  Supports Tally XML (auto-chunked &gt;5 MB), Vyapar / myBillBook / Zoho Excel reports, or custom CSV
                 </p>
               </div>
 
@@ -711,7 +711,7 @@ function UniversalImportContent() {
                   {importing ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Writing to Database...</span>
+                      <span>{chunkProgress || "Writing to Database..."}</span>
                     </>
                   ) : (
                     <>
