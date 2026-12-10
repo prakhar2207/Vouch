@@ -145,16 +145,33 @@ describe("Spreadsheet Parser (safe xlsx replacement & CSV hardening)", () => {
     await assert.rejects(() => parseSpreadsheetFileToRows(corrupt), /Corrupted \.xlsx/i);
   });
 
-  it("enforces 15 MB size limit and 50,000 row ceiling against DoS payloads", async () => {
+  it("enforces 50 MB size limit and 50,000 row ceiling against DoS payloads", async () => {
     const hugeFakeFile = {
       name: "huge.csv",
       type: "text/csv",
       size: MAX_SPREADSHEET_SIZE_BYTES + 1,
     } as File;
-    await assert.rejects(() => parseSpreadsheetFileToRows(hugeFakeFile), /15 MB size limit/i);
+    await assert.rejects(() => parseSpreadsheetFileToRows(hugeFakeFile), /50 MB size limit/i);
 
     const tooManyRows = Array.from({ length: MAX_SPREADSHEET_ROWS + 1 }, (_, i) => `R${i},1`).join("\n");
     assert.throws(() => parseCsvToRows(tooManyRows), /exceeds maximum allowed/i);
+  });
+
+  it("parses UTF-16LE CSV files exported from Excel/Tally without false binary rejection", async () => {
+    const csvStr = "Item,Rate\nBelting,120\n";
+    const utf16Bytes = new Uint8Array(2 + csvStr.length * 2);
+    utf16Bytes[0] = 0xff;
+    utf16Bytes[1] = 0xfe;
+    for (let i = 0; i < csvStr.length; i += 1) {
+      const code = csvStr.charCodeAt(i);
+      utf16Bytes[2 + i * 2] = code & 0xff;
+      utf16Bytes[2 + i * 2 + 1] = code >> 8;
+    }
+    const utf16Csv = new File([utf16Bytes], "excel-unicode.csv", { type: "text/csv" });
+    const rows = await parseSpreadsheetFileToRows(utf16Csv);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[0], ["Item", "Rate"]);
+    assert.deepEqual(rows[1], ["Belting", "120"]);
   });
 
   it("rejects negative prices and malformed numbers cleanly instead of flipping signs positive", () => {

@@ -4,9 +4,9 @@ import re
 import zipfile
 from typing import Iterable, Optional
 
-MAX_IMPORT_FILE_SIZE = 15 * 1024 * 1024
-MAX_XLSX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
-MAX_XLSX_ZIP_ENTRIES = 250
+MAX_IMPORT_FILE_SIZE = 50 * 1024 * 1024
+MAX_XLSX_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
+MAX_XLSX_ZIP_ENTRIES = 1000
 MAX_XLSX_ZIP_RATIO = 100
 MAX_IMPORT_ROWS = 50000
 
@@ -120,10 +120,10 @@ def validate_xlsx_zip_bytes(data: bytes) -> None:
             if "\x00" in name or ".." in name or name.startswith("/") or name.startswith("\\"):
                 raise UploadValidationError("Unsafe path inside .xlsx archive rejected.")
             if info.file_size > MAX_XLSX_UNCOMPRESSED_BYTES:
-                raise UploadValidationError("Spreadsheet archive entry exceeds 50MB decompressed limit.")
+                raise UploadValidationError("Spreadsheet archive entry exceeds 250MB decompressed limit.")
             total_uncompressed += info.file_size
             if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
-                raise UploadValidationError("Spreadsheet archive exceeds 50MB total decompressed limit.")
+                raise UploadValidationError("Spreadsheet archive exceeds 250MB total decompressed limit.")
 
         if (
             total_uncompressed > 1024 * 1024
@@ -134,10 +134,13 @@ def validate_xlsx_zip_bytes(data: bytes) -> None:
 
 
 def validate_csv_bytes(data: bytes) -> None:
-    """Rejects binary/executable payloads disguised as CSV files."""
+    """Rejects binary/executable payloads disguised as CSV files while allowing UTF-16 BOM text."""
     if not data:
         raise UploadValidationError("The CSV file is empty.")
-    if b"\x00" in data or any(data.startswith(sig) for sig in _BINARY_SIGNATURES):
+    if any(data.startswith(sig) for sig in _BINARY_SIGNATURES):
+        raise UploadValidationError("Invalid CSV file: binary or executable content detected.")
+    has_utf16_bom = data.startswith(b"\xff\xfe") or data.startswith(b"\xfe\xff")
+    if b"\x00" in data and not has_utf16_bom:
         raise UploadValidationError("Invalid CSV file: binary or executable content detected.")
 
 

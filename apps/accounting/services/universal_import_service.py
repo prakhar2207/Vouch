@@ -207,7 +207,7 @@ class UniversalImportService:
         if not file_content:
             return {"error": "Uploaded file is empty (0 bytes)."}
         if len(file_content) > MAX_IMPORT_FILE_SIZE:
-            return {"error": "Import file exceeds the 15MB maximum size limit."}
+            return {"error": "Import file exceeds the 50MB maximum size limit."}
 
         fname_lower = filename.lower()
 
@@ -253,9 +253,14 @@ class UniversalImportService:
         if fname_lower.endswith(".csv"):
             try:
                 validate_csv_bytes(file_content)
-                # Try UTF-8 with BOM first, then UTF-8, then latin-1
+                # Try UTF-16 when BOM is present, then UTF-8 with BOM, UTF-8, and latin-1
+                encodings = (
+                    ("utf-16", "utf-8-sig", "utf-8", "latin-1")
+                    if (file_content.startswith(b"\xff\xfe") or file_content.startswith(b"\xfe\xff"))
+                    else ("utf-8-sig", "utf-8", "latin-1")
+                )
                 text = None
-                for enc in ("utf-8-sig", "utf-8", "latin-1"):
+                for enc in encodings:
                     try:
                         text = file_content.decode(enc)
                         break
