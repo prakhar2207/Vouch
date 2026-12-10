@@ -464,6 +464,19 @@ class ProductDetailView(APIView):
             if 'name' in data: product.name = data['name']
             if 'alias' in data: product.alias = data['alias']
             if 'brand' in data: product.brand = data['brand']
+            if 'category_id' in data:
+                from apps.inventory.models import ProductCategory
+                new_cat_id = data['category_id']
+                if new_cat_id in (None, ''):
+                    product.category = None
+                else:
+                    try:
+                        new_cat = ProductCategory.objects.get(id=new_cat_id, company=company)
+                    except ProductCategory.DoesNotExist:
+                        return Response({"success": False, "error": "Selected category not found for this company."}, status=400)
+                    product.category = new_cat
+                    if new_cat.hsn_code and not product.hsn_code:
+                        product.hsn_code = new_cat.hsn_code
             if 'description' in data: product.description = data['description']
             if 'barcode' in data: product.barcode = data['barcode']
             if 'attributes' in data:
