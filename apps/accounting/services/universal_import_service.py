@@ -211,8 +211,14 @@ class UniversalImportService:
 
         fname_lower = filename.lower()
 
-        # 1. Tally XML Detection
-        if fname_lower.endswith(".xml") or file_content.startswith(b"<?xml") or b"<ENVELOPE>" in file_content or b"<TALLYMESSAGE" in file_content:
+        # 1. Tally XML Detection (supports UTF-8 and UTF-16 BOM/interleaved exports)
+        is_xml_bytes = (
+            fname_lower.endswith(".xml")
+            or file_content.startswith((b"<?xml", b"\xff\xfe<\x00", b"\xfe\xff\x00<"))
+            or b"<ENVELOPE>" in file_content
+            or b"<TALLYMESSAGE" in file_content
+        )
+        if is_xml_bytes:
             try:
                 parsed_tally = TallyMigrationService.parse_tally_xml(file_content)
                 return {

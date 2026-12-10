@@ -1,3 +1,4 @@
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -48,6 +49,44 @@ TALLY_VOUCHER_TYPE_MAP = {
     "debit note": "DEBIT_NOTE",
 }
 
+_XML_CHAR_REF_RE = re.compile(r"&#(x?)([0-9a-fA-F]+);")
+_RAW_INVALID_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _decode_tally_xml_bytes(raw: bytes) -> str:
+    """Decode Tally XML exports (UTF-16LE/BE with or without BOM, UTF-8, or Latin-1)."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    # Tally sometimes writes UTF-16LE without BOM; detect null-byte interleaving in header
+    if b"\x00" in raw[:64]:
+        for enc in ("utf-16-le", "utf-16-be"):
+            try:
+                decoded = raw.decode(enc)
+                if "<ENVELOPE" in decoded[:512].upper() or "<?XML" in decoded[:512].upper():
+                    return decoded
+            except UnicodeDecodeError:
+                pass
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _strip_invalid_xml_chars(xml_text: str) -> str:
+    """Remove XML 1.0 disallowed control chars/refs (e.g., Tally's &#4; marker)."""
+    def _clean_ref(match: re.Match) -> str:
+        is_hex = bool(match.group(1))
+        code = int(match.group(2), 16 if is_hex else 10)
+        if code in (9, 10, 13) or (0x20 <= code <= 0xD7FF) or (0xE000 <= code <= 0xFFFD) or (0x10000 <= code <= 0x10FFFF):
+            return match.group(0)
+        return ""
+
+    cleaned = _XML_CHAR_REF_RE.sub(_clean_ref, xml_text)
+    return _RAW_INVALID_XML_CTRL_RE.sub("", cleaned)
+
+
 class TallyMigrationService:
     """
     Enterprise TallyPrime / Tally.ERP 9 Migration Pipeline.
@@ -63,9 +102,10 @@ class TallyMigrationService:
     def parse_tally_xml(cls, xml_content: str | bytes) -> Dict[str, Any]:
         """Parses Tally XML envelope into normalized Python dictionaries."""
         if isinstance(xml_content, bytes):
-            xml_content = xml_content.decode('utf-8', errors='replace')
+            xml_content = _decode_tally_xml_bytes(xml_content)
 
         validate_xml_no_xxe(xml_content)
+        xml_content = _strip_invalid_xml_chars(xml_content)
         root = ET.fromstring(xml_content)
         
         groups = []

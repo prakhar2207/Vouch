@@ -117,3 +117,20 @@ class TallyMigrationServiceTests(TestCase):
         cr_sum = sum(e.credit_amount for e in entries)
         self.assertEqual(dr_sum, cr_sum)
         self.assertEqual(dr_sum, Decimal('5900.00'))
+
+    def test_utf16_tally_xml_with_control_char_refs(self):
+        from apps.accounting.services.universal_import_service import UniversalImportService
+        tally_xml = (
+            "<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA>"
+            "<TALLYMESSAGE><GROUP NAME='Primary'><PARENT>&#4; Primary</PARENT></GROUP></TALLYMESSAGE>"
+            "<TALLYMESSAGE><LEDGER NAME='Acme Traders'><PARENT>Sundry Debtors</PARENT>"
+            "<OPENINGBALANCE>-1500.00</OPENINGBALANCE></LEDGER></TALLYMESSAGE>"
+            "</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"
+        )
+        utf16_bytes = tally_xml.encode("utf-16")
+        parsed = UniversalImportService.detect_and_parse_file(utf16_bytes, "Master.xml")
+        self.assertNotIn("error", parsed)
+        self.assertEqual(parsed["platform"], "TALLY")
+        self.assertEqual(len(parsed["data"]["groups"]), 1)
+        self.assertEqual(len(parsed["data"]["ledgers"]), 1)
+        self.assertEqual(parsed["data"]["ledgers"][0]["name"], "Acme Traders")

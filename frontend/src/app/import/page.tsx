@@ -5,7 +5,7 @@ import axios from "axios";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import DashboardLayout from "@/components/DashboardLayout";
-import { API_BASE_URL } from "@/utils/api";
+import api, { API_BASE_URL } from "@/utils/api";
 import { getAccessToken } from "@/utils/auth";
 import { useToast } from "@/context/ToastContext";
 import { useCompany } from "@/context/CompanyContext";
@@ -120,11 +120,12 @@ function UniversalImportContent() {
     }
 
     try {
-      const res = await axios.post(`${API_BASE_URL}/api/v1/accounting/import/preview/`, formData, {
+      const res = await api.post(`/api/v1/accounting/import/preview/`, formData, {
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
           "Content-Type": "multipart/form-data",
         },
+        timeout: 120000,
       });
 
       if (res.data.success) {
@@ -167,11 +168,12 @@ function UniversalImportContent() {
     }
 
     try {
-      const res = await axios.post(`${API_BASE_URL}/api/v1/accounting/import/execute/`, formData, {
+      const res = await api.post(`/api/v1/accounting/import/execute/`, formData, {
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
           "Content-Type": "multipart/form-data",
         },
+        timeout: 120000,
       });
 
       if (res.data.success) {
