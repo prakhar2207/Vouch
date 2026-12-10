@@ -9,6 +9,7 @@ import api, { API_BASE_URL } from "@/utils/api";
 import { getAccessToken } from "@/utils/auth";
 import { useToast } from "@/context/ToastContext";
 import { useCompany } from "@/context/CompanyContext";
+import { shouldChunkXmlFile, splitTallyXmlFileIntoChunks } from "@/lib/import/tally-xml-chunker";
 import {
   UploadCloud,
   FileSpreadsheet,
@@ -63,6 +64,8 @@ function UniversalImportContent() {
 
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [xmlChunks, setXmlChunks] = useState<File[]>([]);
+  const [chunkProgress, setChunkProgress] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [importing, setImporting] = useState(false);
 
@@ -75,6 +78,8 @@ function UniversalImportContent() {
   // Clear states when file is removed
   const resetUpload = () => {
     setSelectedFile(null);
+    setXmlChunks([]);
+    setChunkProgress(null);
     setParsedInfo(null);
     setPreview(null);
     setCustomMappings({});
@@ -109,37 +114,94 @@ function UniversalImportContent() {
 
   const handleFileSelected = async (file: File) => {
     setSelectedFile(file);
+    setXmlChunks([]);
+    setChunkProgress(null);
     setAnalyzing(true);
     setImportSuccess(null);
 
     const token = getAccessToken();
-    const formData = new FormData();
-    formData.append("file", file);
-    if (activeCompany?.id) {
-      formData.append("company_id", activeCompany.id);
-    }
 
     try {
-      const res = await api.post(`/api/v1/accounting/import/preview/`, formData, {
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          "Content-Type": "multipart/form-data",
-        },
-        timeout: 120000,
-      });
+      const filesToPreview = shouldChunkXmlFile(file)
+        ? await splitTallyXmlFileIntoChunks(file, {
+            onProgress: (pct) => setChunkProgress(`Splitting large Tally XML (${pct}%)...`),
+          })
+        : [file];
 
-      if (res.data.success) {
-        setParsedInfo(res.data.parsed_info);
-        setPreview(res.data.preview);
-        setCustomMappings(res.data.parsed_info?.mapped_columns || {});
-        toast.success(
-          "File Analyzed Successfully",
-          res.data.parsed_info?.summary_text || `Detected ${res.data.parsed_info?.platform} format`
-        );
-      } else {
-        toast.error("Analysis Failed", res.data.error || "Unable to parse file.");
-        resetUpload();
+      setXmlChunks(filesToPreview);
+
+      let firstParsedInfo: any = null;
+      let mergedPreview: PreviewData | null = null;
+
+      for (let i = 0; i < filesToPreview.length; i++) {
+        const chunkFile = filesToPreview[i];
+        if (filesToPreview.length > 1) {
+          setChunkProgress(`Analyzing part ${i + 1} of ${filesToPreview.length}...`);
+        }
+
+        const formData = new FormData();
+        formData.append("file", chunkFile);
+        if (activeCompany?.id) {
+          formData.append("company_id", activeCompany.id);
+        }
+
+        const res = await api.post(`/api/v1/accounting/import/preview/`, formData, {
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            "Content-Type": "multipart/form-data",
+          },
+          timeout: 120000,
+        });
+
+        if (!res.data.success) {
+          toast.error("Analysis Failed", res.data.error || "Unable to parse file.");
+          resetUpload();
+          return;
+        }
+
+        if (!firstParsedInfo) {
+          firstParsedInfo = res.data.parsed_info;
+          mergedPreview = res.data.preview as PreviewData;
+        } else if (mergedPreview !== null && res.data.preview) {
+          const currentPrev: PreviewData = mergedPreview;
+          const nextPrev = res.data.preview as PreviewData;
+          const totalDebits: number =
+            (currentPrev.equilibrium?.total_debits || 0) + (nextPrev.equilibrium?.total_debits || 0);
+          const totalCredits: number =
+            (currentPrev.equilibrium?.total_credits || 0) + (nextPrev.equilibrium?.total_credits || 0);
+          const diff = Math.abs(totalDebits - totalCredits);
+          mergedPreview = {
+            ...currentPrev,
+            total_detected: (currentPrev.total_detected || 0) + (nextPrev.total_detected || 0),
+            valid_records: (currentPrev.valid_records || 0) + (nextPrev.valid_records || 0),
+            duplicate_records: (currentPrev.duplicate_records || 0) + (nextPrev.duplicate_records || 0),
+            equilibrium:
+              currentPrev.equilibrium || nextPrev.equilibrium
+                ? {
+                    total_debits: totalDebits,
+                    total_credits: totalCredits,
+                    difference: diff,
+                    is_balanced: diff < 0.01,
+                  }
+                : undefined,
+          };
+        }
       }
+
+      if (filesToPreview.length > 1 && firstParsedInfo) {
+        firstParsedInfo = {
+          ...firstParsedInfo,
+          summary_text: `${firstParsedInfo.summary_text || "Tally XML"} • Split into ${filesToPreview.length} chunks`,
+        };
+      }
+
+      setParsedInfo(firstParsedInfo);
+      setPreview(mergedPreview);
+      setCustomMappings(firstParsedInfo?.mapped_columns || {});
+      toast.success(
+        "File Analyzed Successfully",
+        firstParsedInfo?.summary_text || `Detected ${firstParsedInfo?.platform} format`
+      );
     } catch (err: any) {
       console.error(err);
       toast.error(
@@ -148,6 +210,7 @@ function UniversalImportContent() {
       );
       resetUpload();
     } finally {
+      setChunkProgress(null);
       setAnalyzing(false);
     }
   };
@@ -155,33 +218,70 @@ function UniversalImportContent() {
   const handleExecuteImport = async () => {
     if (!selectedFile) return;
     setImporting(true);
+    setChunkProgress(null);
 
     const token = getAccessToken();
-    const formData = new FormData();
-    formData.append("file", selectedFile);
-    if (activeCompany?.id) {
-      formData.append("company_id", activeCompany.id);
-    }
-    formData.append("duplicate_strategy", duplicateStrategy);
-    if (Object.keys(customMappings).length > 0) {
-      formData.append("custom_mappings", JSON.stringify(customMappings));
-    }
+    const filesToImport = xmlChunks.length > 0 ? xmlChunks : [selectedFile];
 
     try {
-      const res = await api.post(`/api/v1/accounting/import/execute/`, formData, {
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          "Content-Type": "multipart/form-data",
-        },
-        timeout: 120000,
-      });
+      let totalCreated = 0;
+      let totalUpdated = 0;
+      let totalSkipped = 0;
+      const allErrors: string[] = [];
+      let lastResData: any = null;
 
-      if (res.data.success) {
-        setImportSuccess(res.data);
-        toast.success("Import Complete!", res.data.message || `Imported ${res.data.created_count} records.`);
-      } else {
-        toast.error("Import Failed", res.data.error || "Failed to import records.");
+      for (let i = 0; i < filesToImport.length; i++) {
+        if (filesToImport.length > 1) {
+          setChunkProgress(`Importing part ${i + 1} of ${filesToImport.length}...`);
+        }
+
+        const formData = new FormData();
+        formData.append("file", filesToImport[i]);
+        if (activeCompany?.id) {
+          formData.append("company_id", activeCompany.id);
+        }
+        formData.append("duplicate_strategy", duplicateStrategy);
+        if (Object.keys(customMappings).length > 0) {
+          formData.append("custom_mappings", JSON.stringify(customMappings));
+        }
+
+        const res = await api.post(`/api/v1/accounting/import/execute/`, formData, {
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            "Content-Type": "multipart/form-data",
+          },
+          timeout: 120000,
+        });
+
+        if (!res.data.success) {
+          toast.error("Import Failed", res.data.error || `Failed on chunk ${i + 1}.`);
+          return;
+        }
+
+        lastResData = res.data;
+        totalCreated += Number(res.data.created_count || 0);
+        totalUpdated += Number(res.data.updated_count || 0);
+        totalSkipped += Number(res.data.skipped_count || 0);
+        if (Array.isArray(res.data.errors)) {
+          allErrors.push(...res.data.errors);
+        }
       }
+
+      const combinedResult =
+        filesToImport.length > 1
+          ? {
+              ...(lastResData || {}),
+              success: true,
+              created_count: totalCreated,
+              updated_count: totalUpdated,
+              skipped_count: totalSkipped,
+              errors: allErrors.slice(0, 20),
+              message: `Imported ${totalCreated} records across ${filesToImport.length} Tally XML chunks (${totalUpdated} updated, ${totalSkipped} skipped).`,
+            }
+          : lastResData;
+
+      setImportSuccess(combinedResult);
+      toast.success("Import Complete!", combinedResult?.message || `Imported ${totalCreated} records.`);
     } catch (err: any) {
       console.error(err);
       toast.error(
@@ -189,6 +289,7 @@ function UniversalImportContent() {
         err.response?.data?.error || "An error occurred while saving the imported data."
       );
     } finally {
+      setChunkProgress(null);
       setImporting(false);
     }
   };
@@ -377,10 +478,10 @@ function UniversalImportContent() {
 
               <div>
                 <h3 className="text-lg font-bold text-foreground">
-                  {analyzing ? "Analyzing File Structure..." : "Drop your export file here"}
+                  {analyzing ? (chunkProgress || "Analyzing File Structure...") : "Drop your export file here"}
                 </h3>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Supports Tally XML, Vyapar / myBillBook / Zoho Excel reports, or custom CSV
+                  Supports Tally XML (auto-chunked &gt;20 MB), Vyapar / myBillBook / Zoho Excel reports, or custom CSV
                 </p>
               </div>
 
@@ -390,7 +491,7 @@ function UniversalImportContent() {
                 onClick={() => fileInputRef.current?.click()}
                 className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-xs shadow-md hover:opacity-90 transition-all cursor-pointer disabled:opacity-50"
               >
-                {analyzing ? "Reading Headers..." : "Browse File from Computer"}
+                {analyzing ? (chunkProgress || "Reading Headers...") : "Browse File from Computer"}
               </button>
 
               <div className="text-[11px] text-muted-foreground/80 flex items-center gap-2 pt-2">
