@@ -205,19 +205,28 @@ class TallyMigrationService:
                     v_date = datetime.now().date()
 
                 entries = []
-                for entry_el in vch_el.findall(".//ALLLEDGERENTRIES.LIST") + vch_el.findall(".//LEDGERENTRIES.LIST"):
+                entry_elements = (
+                    vch_el.findall(".//ALLLEDGERENTRIES.LIST")
+                    + vch_el.findall(".//LEDGERENTRIES.LIST")
+                    + vch_el.findall(".//ALLINVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST")
+                    + vch_el.findall(".//INVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST")
+                )
+                for entry_el in entry_elements:
                     ldr_name = (entry_el.findtext("LEDGERNAME") or "").strip()
                     amt_raw = (entry_el.findtext("AMOUNT") or "0").strip()
-                    is_pos = (entry_el.findtext("ISDEEMEDPOSITIVE") or "").strip().lower() == "yes"
                     try:
                         amt_dec = Decimal(amt_raw)
-                        # Negative is Debit in Tally, Positive is Credit
-                        if amt_dec < 0 or is_pos:
+                        # In Tally XML, AMOUNT is signed: negative is Debit, positive is Credit
+                        # (even on contra entries like Discount/Round-off where ISDEEMEDPOSITIVE=Yes).
+                        if amt_dec < 0:
                             dr = abs(amt_dec)
                             cr = Decimal('0.00')
-                        else:
+                        elif amt_dec > 0:
                             dr = Decimal('0.00')
                             cr = abs(amt_dec)
+                        else:
+                            dr = Decimal('0.00')
+                            cr = Decimal('0.00')
                     except InvalidOperation:
                         dr = Decimal('0.00')
                         cr = Decimal('0.00')
@@ -398,6 +407,7 @@ class TallyMigrationService:
                 created_products += 1
 
         # 3. Migrate Vouchers
+        company_fys = list(FinancialYear.objects.filter(company=company))
         for v_data in parsed_data.get("vouchers", []):
             v_dr = sum((e["debit"] for e in v_data["entries"]), Decimal('0.00'))
             v_cr = sum((e["credit"] for e in v_data["entries"]), Decimal('0.00'))
@@ -405,12 +415,31 @@ class TallyMigrationService:
                 continue  # Skip imbalanced vouchers
 
             party_ldr = ledger_cache.get(v_data.get("party_name", "").lower())
-            
+            v_date = v_data["voucher_date"]
+            v_fy = next(
+                (fy for fy in company_fys if fy.start_date <= v_date <= fy.end_date),
+                None,
+            )
+            v_num = v_data["voucher_number"]
+            if v_fy and Voucher.objects.filter(
+                company=company, financial_year=v_fy, voucher_number=v_num
+            ).exists():
+                base_num = f"{v_data['voucher_type'][:3]}-{v_num}"
+                candidate = base_num
+                suffix = 2
+                while Voucher.objects.filter(
+                    company=company, financial_year=v_fy, voucher_number=candidate
+                ).exists():
+                    candidate = f"{base_num}-{suffix}"
+                    suffix += 1
+                v_num = candidate
+
             vch = Voucher.objects.create(
                 company=company,
+                financial_year=v_fy,
                 voucher_type=v_data["voucher_type"],
-                voucher_number=v_data["voucher_number"],
-                voucher_date=v_data["voucher_date"],
+                voucher_number=v_num,
+                voucher_date=v_date,
                 party_ledger=party_ldr,
                 created_by=user,
                 total_amount=v_dr,

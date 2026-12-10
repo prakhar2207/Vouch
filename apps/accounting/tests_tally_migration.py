@@ -118,6 +118,58 @@ class TallyMigrationServiceTests(TestCase):
         self.assertEqual(dr_sum, cr_sum)
         self.assertEqual(dr_sum, Decimal('5900.00'))
 
+    def test_invoice_mode_purchase_with_inventory_allocation_and_discount(self):
+        xml = """<ENVELOPE>
+          <BODY><IMPORTDATA><REQUESTDATA>
+            <TALLYMESSAGE>
+              <VOUCHER VCHTYPE="Purchase">
+                <VOUCHERNUMBER>277</VOUCHERNUMBER>
+                <DATE>20260325</DATE>
+                <PARTYLEDGERNAME>Mittal Brothers</PARTYLEDGERNAME>
+                <ALLLEDGERENTRIES.LIST>
+                  <LEDGERNAME>Mittal Brothers</LEDGERNAME>
+                  <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+                  <AMOUNT>44880.00</AMOUNT>
+                </ALLLEDGERENTRIES.LIST>
+                <ALLLEDGERENTRIES.LIST>
+                  <LEDGERNAME>S-Gst</LEDGERNAME>
+                  <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+                  <AMOUNT>-3456.00</AMOUNT>
+                </ALLLEDGERENTRIES.LIST>
+                <ALLLEDGERENTRIES.LIST>
+                  <LEDGERNAME>C-Gst</LEDGERNAME>
+                  <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+                  <AMOUNT>-3456.00</AMOUNT>
+                </ALLLEDGERENTRIES.LIST>
+                <ALLLEDGERENTRIES.LIST>
+                  <LEDGERNAME>Discount</LEDGERNAME>
+                  <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+                  <AMOUNT>432.00</AMOUNT>
+                </ALLLEDGERENTRIES.LIST>
+                <ALLINVENTORYENTRIES.LIST>
+                  <STOCKITEMNAME>Cement</STOCKITEMNAME>
+                  <ACCOUNTINGALLOCATIONS.LIST>
+                    <LEDGERNAME>Purchase Cement</LEDGERNAME>
+                    <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+                    <AMOUNT>-38400.00</AMOUNT>
+                  </ACCOUNTINGALLOCATIONS.LIST>
+                </ALLINVENTORYENTRIES.LIST>
+              </VOUCHER>
+            </TALLYMESSAGE>
+          </REQUESTDATA></IMPORTDATA></BODY>
+        </ENVELOPE>"""
+        parsed = TallyMigrationService.parse_tally_xml(xml)
+        self.assertEqual(len(parsed["vouchers"]), 1)
+        res = TallyMigrationService.execute_migration(parsed, self.company, self.user)
+        self.assertTrue(res["success"])
+        self.assertEqual(res["report"]["records_created"]["vouchers"], 1)
+        vch = Voucher.objects.get(company=self.company, voucher_number="277")
+        self.assertEqual(vch.voucher_type, "PURCHASE")
+        self.assertEqual(vch.total_amount, Decimal("45312.00"))
+        entries = LedgerEntry.objects.filter(voucher=vch)
+        self.assertEqual(sum(e.debit_amount for e in entries), Decimal("45312.00"))
+        self.assertEqual(sum(e.credit_amount for e in entries), Decimal("45312.00"))
+
     def test_utf16_tally_xml_with_control_char_refs(self):
         from apps.accounting.services.universal_import_service import UniversalImportService
         tally_xml = (
