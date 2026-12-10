@@ -134,3 +134,9 @@ class TallyMigrationServiceTests(TestCase):
         self.assertEqual(len(parsed["data"]["groups"]), 1)
         self.assertEqual(len(parsed["data"]["ledgers"]), 1)
         self.assertEqual(parsed["data"]["ledgers"][0]["name"], "Acme Traders")
+
+        preview = UniversalImportService.generate_preview(parsed, self.company)
+        self.assertEqual(preview["total_detected"], 1)
+        self.assertEqual(preview["valid_records"], 1)
+        self.assertEqual(len(preview["preview_samples"]), 1)
+        self.assertEqual(preview["preview_samples"][0]["name"], "Acme Traders")
