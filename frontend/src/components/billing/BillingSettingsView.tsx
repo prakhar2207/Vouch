@@ -265,22 +265,17 @@ export function BillingSettingsView() {
   const handleDownloadInvoice = async (invoiceId: string, invoiceNumber: string) => {
     if (!activeCompany?.id) return;
     try {
-      const token = getAccessToken();
-      const res = await fetch(
-        `${API_BASE_URL}/api/v1/billing/invoices/${invoiceId}/download/?company_id=${activeCompany.id}`,
+      const res = await api.get(
+        `/api/v1/billing/invoices/${invoiceId}/download/?company_id=${activeCompany.id}`,
         {
+          responseType: "blob",
           headers: {
-            Authorization: `Bearer ${token}`,
             "X-Company-ID": activeCompany.id,
           },
         }
       );
 
-      if (!res.ok) {
-        throw new Error("Failed to download invoice PDF");
-      }
-
-      const blob = await res.blob();
+      const blob = new Blob([res.data], { type: "application/pdf" });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
