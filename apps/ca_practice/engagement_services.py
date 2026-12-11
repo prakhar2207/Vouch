@@ -425,7 +425,7 @@ class CAEngagementLifecycleService:
     ) -> CAClientEngagement:
         engagement = (
             CAClientEngagement.objects.select_for_update()
-            .select_related('practice', 'company', 'scope')
+            .select_related('practice')
             .get(id=engagement_id)
         )
         cls._assert_company_owner_or_admin(user, engagement.company)
@@ -555,7 +555,7 @@ class CAEngagementLifecycleService:
         *,
         ip_address: Optional[str] = None,
     ) -> CAEngagementScope:
-        engagement = CAClientEngagement.objects.select_for_update().select_related('company', 'practice', 'scope').get(id=engagement_id)
+        engagement = CAClientEngagement.objects.select_for_update().select_related('practice').get(id=engagement_id)
         cls._assert_company_owner_or_admin(owner_user, engagement.company)
         if engagement.status != 'ACTIVE':
             raise ValidationError("Only ACTIVE engagement scopes can be modified.")
@@ -743,7 +743,7 @@ class CAEngagementLifecycleService:
         reason: str = '',
         ip_address: Optional[str] = None,
     ) -> CAClientEngagement:
-        engagement = CAClientEngagement.objects.select_for_update().select_related('practice', 'company').get(id=engagement_id)
+        engagement = CAClientEngagement.objects.select_for_update().select_related('practice').get(id=engagement_id)
         cls._assert_company_owner_or_admin(owner_user, engagement.company)
 
         now = timezone.now()
