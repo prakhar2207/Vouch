@@ -1124,6 +1124,52 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </div>
       </header>
 
+      {/* Global Free Trial / Upgrade Strip (zero navbar overlap, visible across all pages & screen sizes) */}
+      {!billingLoading && !billingEntitlements?.has_paid_access && (
+        <div className="bg-gradient-to-r from-amber-500/15 via-amber-500/10 to-amber-500/5 border-b border-amber-500/25 px-3 sm:px-4 py-1.5 print:hidden">
+          <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="font-semibold text-foreground truncate">
+                <span className="hidden sm:inline">
+                  Free Manual Accounting • Unlock GST Portal, AI OCR &amp; Bank Auto-Reconciliation with a{" "}
+                  {trialEligible ? "7-Day Free Trial (UPI / Card Autopay)" : "paid plan"}.
+                </span>
+                <span className="sm:hidden">
+                  {trialEligible ? "7-Day Free Trial: Unlock GST & AI OCR" : "Upgrade to unlock GST & AI OCR"}
+                </span>
+              </span>
+            </div>
+            <Link
+              href={trialEligible ? "/pricing?trial=1" : "/pricing"}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold text-[11px] bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-xs transition-all shrink-0 whitespace-nowrap"
+            >
+              <span>{trialEligible ? "Start Free Trial" : "Upgrade"}</span>
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {!billingLoading && billingEntitlements?.in_trial && (
+        <div className="bg-emerald-500/10 border-b border-emerald-500/20 px-3 sm:px-4 py-1.5 print:hidden">
+          <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="font-semibold text-emerald-800 dark:text-emerald-300 truncate">
+                7-Day Free Trial Active (Autopay) — Full GST, AI OCR &amp; Bank Reconciliation unlocked.
+              </span>
+            </div>
+            <Link
+              href="/settings/billing"
+              className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline shrink-0 whitespace-nowrap"
+            >
+              Manage Billing →
+            </Link>
+          </div>
+        </div>
+      )}
+
       {/* Read-Only Mode Banner for Closed Financial Year */}
       {isReadOnly && (
         <div className="bg-amber-500/10 border-b border-amber-500/20 px-4 py-2 text-xs font-medium text-amber-800 dark:text-amber-300 flex items-center justify-between print:hidden">

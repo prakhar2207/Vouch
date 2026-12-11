@@ -8,7 +8,6 @@ import { getAccessToken, isAuthenticated, getUser } from "@/utils/auth";
 import DashboardLayout from "@/components/DashboardLayout";
 import { useShortcuts } from "@/context/ShortcutContext";
 import { useCompany } from "@/context/CompanyContext";
-import { useBillingEntitlements } from "@/hooks/useBillingEntitlements";
 import { useFinancialYear } from "@/context/FinancialYearContext";
 import { useAccountingPeriod } from "@/context/PeriodContext";
 import {
@@ -219,7 +218,6 @@ export default function Dashboard() {
   }, []);
 
   const { activeCompany, companyId: activeCompanyId } = useCompany();
-  const { loading: billingLoading, entitlements: billingEntitlements, trialEligible } = useBillingEntitlements();
   const { activeFY } = useFinancialYear();
   const { fromDate, toDate, displayPeriod, isCustomPeriod } = useAccountingPeriod();
   const loadedCompanyRef = useRef<string | null>(null);
@@ -851,58 +849,6 @@ export default function Dashboard() {
                 </button>
               </div>
             </div>
-          </div>
-        )}
-
-        {/* ========================================================= */}
-        {/* UPFRONT FREE TRIAL & UPGRADE BANNER                       */}
-        {/* ========================================================= */}
-        {!billingLoading && !billingEntitlements?.has_paid_access && (
-          <div className="rounded-2xl border border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-                  <Sparkles className="w-3 h-3" />
-                  <span>Free Manual Accounting</span>
-                </span>
-                <span className="text-xs font-bold text-foreground">
-                  {trialEligible
-                    ? "Start your 7-Day Free Trial (UPI AutoPay or Card Autopay)"
-                    : "Upgrade to Unlock GST, AI OCR & Bank Auto-Reconciliation"}
-                </span>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Manual vouchers, ledgers &amp; inventory are free forever. Unlock GST Portal &amp; ITC Shield, AI OCR scanning, Bank Statement Auto-Reconciliation, and B2B EDI Network with a plan or free trial.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <Link
-                href={trialEligible ? "/pricing?trial=1" : "/pricing"}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm transition-all whitespace-nowrap"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{trialEligible ? "Start 7-Day Free Trial" : "Upgrade Plan"}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-          </div>
-        )}
-
-        {!billingLoading && billingEntitlements?.in_trial && (
-          <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs">
-              <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span className="font-semibold text-foreground">7-Day Free Trial Active (Autopay)</span>
-              <span className="text-muted-foreground hidden sm:inline">
-                — Full GST, AI OCR &amp; Bank Reconciliation unlocked.
-              </span>
-            </div>
-            <Link
-              href="/settings/billing"
-              className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap"
-            >
-              Manage Billing →
-            </Link>
           </div>
         )}
 
