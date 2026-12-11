@@ -273,7 +273,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </div>
 
             {/* Desktop Navigation Links — Important Direct Links + Dropdowns for Reports & More */}
-            <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 min-w-0 overflow-x-auto">
+            <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1">
               {/* 1. SALES DROPDOWN */}
               <div 
                 ref={salesRef} 
@@ -809,11 +809,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
           {/* Right Section: Workspace Context, Quick Search & Utilities */}
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 ml-auto pr-0.5 min-w-0">
-            {/* Upfront Free Trial / Upgrade CTA (xl+ header; all other sizes see Dashboard banner, Drawer & Profile menu) */}
+            {/* Upfront Free Trial / Upgrade CTA (2xl+ header only so 1280-1440px desktop nav never clips; Dashboard banner, Drawer & Profile menu cover all sizes) */}
             {!billingLoading && !billingEntitlements?.has_paid_access && (
               <Link
                 href={trialEligible ? "/pricing?trial=1" : "/pricing"}
-                className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm shadow-amber-500/20 transition-all shrink-0 whitespace-nowrap"
+                className="hidden 2xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm shadow-amber-500/20 transition-all shrink-0 whitespace-nowrap"
                 title={trialEligible ? "Start 7-Day Free Trial with UPI AutoPay or Card Autopay" : "Upgrade to unlock GST, AI OCR & Bank Reconciliation"}
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
@@ -823,7 +823,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             {!billingLoading && billingEntitlements?.in_trial && (
               <Link
                 href="/settings/billing"
-                className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all shrink-0 whitespace-nowrap"
+                className="hidden 2xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all shrink-0 whitespace-nowrap"
                 title="7-Day Free Trial Active (Autopay) — Manage in Billing"
               >
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
