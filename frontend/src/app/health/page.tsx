@@ -1089,7 +1089,7 @@ export default function HealthPage() {
                 const isDuplicateVoucher = finding.fix_type === "VOID_DUPLICATE_VOUCHER" || finding.category?.startsWith("DUPLICATE_VOUCHER");
                 const isDuplicateInventory = finding.fix_type === "MERGE_INVENTORY_ITEMS" || finding.category?.startsWith("DUPLICATE_INVENTORY");
                 const isDuplicateBank = finding.fix_type === "EXCLUDE_DUPLICATE_BANK" || finding.category?.startsWith("DUPLICATE_BANK");
-                const isPartyDrift = finding.category?.includes("PARTY_BALANCE") || finding.evidence?.stored_balance !== undefined;
+                const isPartyDrift = finding.category?.includes("PARTY_BALANCE") || finding.evidence?.stored_balance !== undefined || finding.evidence?.recorded_balance !== undefined;
 
                 return (
                   <div
@@ -1284,8 +1284,8 @@ export default function HealthPage() {
                     {isPartyDrift && finding.evidence?.difference && (
                       <div className="p-2.5 rounded-xl bg-amber-500/5 border border-amber-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div className="text-foreground">
-                          <strong>Recorded:</strong> {formatAmount(finding.evidence.stored_balance)} vs{" "}
-                          <strong>Calculated:</strong> {formatAmount(finding.evidence.calculated_balance)}
+                          <strong>Recorded:</strong> {formatAmount(finding.evidence.stored_balance ?? finding.evidence.recorded_balance)} vs{" "}
+                          <strong>Calculated:</strong> {formatAmount(finding.evidence.calculated_balance ?? finding.evidence.expected_balance)}
                         </div>
                         <div className="font-mono font-bold text-amber-600 dark:text-amber-400">
                           Discrepancy: {formatAmount(finding.evidence.difference)}
