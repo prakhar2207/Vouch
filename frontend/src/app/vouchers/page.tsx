@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { getAccessToken, isAuthenticated } from '@/utils/auth';
 import DashboardLayout from '@/components/DashboardLayout';
+import { formatIndianDate } from '@/lib/format/indianFormat';
 
 import { ChevronLeft, ChevronRight, Edit2, Trash2, Scale, AlertCircle, Download, Printer, Loader2 } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
@@ -340,7 +341,7 @@ export default function VouchersPage() {
 
                     <div className="flex items-center justify-between text-sm">
                       <span className="font-semibold text-foreground truncate max-w-[200px]">{v.party_name}</span>
-                      <span className="text-foreground/80 dark:text-muted-foreground font-mono font-medium">{v.voucher_date || v.date || v.voucherDate || '-'}</span>
+                      <span className="text-foreground/80 dark:text-muted-foreground font-mono font-medium">{formatIndianDate(v.voucher_date || v.date || v.voucherDate, '-')}</span>
                     </div>
 
                     {v.narration && (
@@ -416,7 +417,7 @@ export default function VouchersPage() {
                           </span>
                         </td>
                         <td className="p-4 whitespace-nowrap text-foreground/80 dark:text-muted-foreground font-mono font-medium text-sm">
-                          {v.voucher_date || v.date || v.voucherDate || '-'}
+                          {formatIndianDate(v.voucher_date || v.date || v.voucherDate, '-')}
                         </td>
                         <td className="p-4 text-foreground font-semibold text-sm">{v.party_name}</td>
                         <td className="p-4 text-muted-foreground text-sm max-w-xs truncate" title={v.narration}>{v.narration || '-'}</td>

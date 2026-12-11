@@ -151,7 +151,7 @@ export default function ItemHistoryModal({
                   Current Stock
                 </div>
                 <div className="mt-1 text-lg font-bold font-mono text-emerald-400">
-                  {Number(product?.current_stock || 0).toLocaleString()} <span className="text-xs font-normal text-muted-foreground">{product?.unit}</span>
+                  {Number(product?.current_stock || 0).toLocaleString("en-IN")} <span className="text-xs font-normal text-muted-foreground">{product?.unit}</span>
                 </div>
                 <div className="text-[11px] text-muted-foreground mt-0.5 font-mono">
                   {product?.purchase_price > 0 ? `Cost: ₹${Number(product.purchase_price).toFixed(2)}` : "Cost: —"}
@@ -165,7 +165,7 @@ export default function ItemHistoryModal({
                   Purchased
                 </div>
                 <div className="mt-1 text-lg font-bold font-mono text-foreground">
-                  {Number(metrics?.total_purchased_qty || 0).toLocaleString()} <span className="text-xs font-normal text-muted-foreground">{product?.unit}</span>
+                  {Number(metrics?.total_purchased_qty || 0).toLocaleString("en-IN")} <span className="text-xs font-normal text-muted-foreground">{product?.unit}</span>
                 </div>
                 <div className="text-[11px] text-muted-foreground mt-0.5">
                   {metrics?.purchase_bills_count || 0} bill(s) • ₹{Number(metrics?.total_purchased_val || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
@@ -179,7 +179,7 @@ export default function ItemHistoryModal({
                   Sold Out
                 </div>
                 <div className="mt-1 text-lg font-bold font-mono text-foreground">
-                  {Number(metrics?.total_sold_qty || 0).toLocaleString()} <span className="text-xs font-normal text-muted-foreground">{product?.unit}</span>
+                  {Number(metrics?.total_sold_qty || 0).toLocaleString("en-IN")} <span className="text-xs font-normal text-muted-foreground">{product?.unit}</span>
                 </div>
                 <div className="text-[11px] text-muted-foreground mt-0.5">
                   {metrics?.sales_invoices_count || 0} invoice(s) • ₹{Number(metrics?.total_sold_val || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}

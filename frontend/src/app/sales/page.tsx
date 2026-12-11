@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { getAccessToken, isAuthenticated } from '@/utils/auth';
 import DashboardLayout from '@/components/DashboardLayout';
+import { formatIndianDate } from '@/lib/format/indianFormat';
 import { useToast } from '@/context/ToastContext';
 import { useCompany } from '@/context/CompanyContext';
 import { useFinancialYear } from '@/context/FinancialYearContext';
@@ -1403,7 +1404,7 @@ function SalesInvoiceListContent() {
                     <div key={inv.id || idx} className="p-3.5 space-y-3 bg-card">
                       <div className="flex items-start justify-between gap-2">
                         <span className="font-mono font-bold text-foreground text-sm whitespace-nowrap truncate">{inv.voucher_number}</span>
-                        <span className="text-xs text-muted-foreground font-mono whitespace-nowrap shrink-0">{inv.date}</span>
+                        <span className="text-xs text-muted-foreground font-mono whitespace-nowrap shrink-0">{formatIndianDate(inv.date)}</span>
                       </div>
 
                       <div className="flex items-center justify-between gap-2">
@@ -1581,7 +1582,7 @@ function SalesInvoiceListContent() {
                             }`}
                           >
                             <td className="p-4 font-mono font-semibold text-foreground text-sm">{inv.voucher_number}</td>
-                            <td className="p-4 text-muted-foreground font-mono">{inv.date}</td>
+                            <td className="p-4 text-muted-foreground font-mono">{formatIndianDate(inv.date)}</td>
                             <td className="p-4 text-foreground font-semibold text-sm">{inv.party_name}</td>
                             <td className="p-4 font-bold text-foreground text-right font-mono tabular-nums text-sm">
                               ₹{(() => {

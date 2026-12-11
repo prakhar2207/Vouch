@@ -766,7 +766,7 @@ export class LocalAnalyticsEngine {
     const localHealth = (localCcc <= 90 ? "HEALTHY" : localCcc <= 140 ? "MODERATE" : "ELEVATED_CYCLE") as "HEALTHY" | "MODERATE" | "ELEVATED_CYCLE";
 
     const curDate = new Date(todayStr);
-    const curMonthLabel = curDate.toLocaleDateString("en-US", { month: "short", year: "numeric" });
+    const curMonthLabel = curDate.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
     const localHistoricalRecords: Array<{
       id?: string;
       period_label: string;

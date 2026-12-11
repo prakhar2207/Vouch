@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { getAccessToken, isAuthenticated } from "@/utils/auth";
 import DashboardLayout from "@/components/DashboardLayout";
+import { formatIndianDate } from "@/lib/format/indianFormat";
 import { useToast } from "@/context/ToastContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useFinancialYear } from "@/context/FinancialYearContext";
@@ -1156,7 +1157,7 @@ function PurchaseInvoiceListContent() {
 
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-medium text-foreground truncate max-w-[200px]">{inv.party_name}</span>
-                      <span className="text-muted-foreground font-mono">{inv.date}</span>
+                      <span className="text-muted-foreground font-mono">{formatIndianDate(inv.date)}</span>
                     </div>
 
                     <div className="flex items-center justify-between pt-1">
@@ -1244,7 +1245,7 @@ function PurchaseInvoiceListContent() {
                       </td>
 
                       {/* Date */}
-                      <td className="p-4 text-muted-foreground font-mono">{inv.date}</td>
+                      <td className="p-4 text-muted-foreground font-mono">{formatIndianDate(inv.date)}</td>
 
                       {/* Party */}
                       <td className="p-4 text-foreground font-semibold text-sm">{inv.party_name}</td>
@@ -1704,7 +1705,7 @@ function PurchaseInvoiceListContent() {
                       Purchase Invoice #{selectedVoucher?.voucher_number || "..."}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      Party: {selectedVoucher?.party?.name || "N/A"} • Date: {selectedVoucher?.date}
+                      Party: {selectedVoucher?.party?.name || "N/A"} • Date: {formatIndianDate(selectedVoucher?.date)}
                     </p>
                   </div>
                 </div>
@@ -1778,7 +1779,7 @@ function PurchaseInvoiceListContent() {
                         </div>
                         <div className="flex justify-between">
                           <span className="text-muted-foreground">Date:</span>
-                          <span className="font-mono text-foreground">{selectedVoucher?.date}</span>
+                          <span className="font-mono text-foreground">{formatIndianDate(selectedVoucher?.date)}</span>
                         </div>
                         {(() => {
                           const vItemsTotal = (selectedVoucher?.items || []).reduce((sum: number, it: any) => sum + (parseFloat(it.total_amount) || 0), 0);

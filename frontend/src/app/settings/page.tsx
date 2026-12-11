@@ -7,6 +7,7 @@ import { isAuthenticated, removeTokens } from '@/utils/auth';
 import { useRole } from '@/hooks/useRole';
 import { useCompany, Company } from '@/context/CompanyContext';
 import DashboardLayout from '@/components/DashboardLayout';
+import { formatIndianDateTime } from '@/lib/format/indianFormat';
 import StateSelect from '@/components/StateSelect';
 import { getStateName } from '@/utils/gstStates';
 import { useFinancialYear } from '@/context/FinancialYearContext';
@@ -2517,7 +2518,7 @@ export default function SettingsPage() {
                             <div className="sm:col-span-2">
                               <span className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">Session Status</span>
                               <div className="text-xs text-muted-foreground mt-0.5" suppressHydrationWarning>
-                                Active session expires: {mounted ? new Date(portalExpiresAt).toLocaleString() : ''}
+                                Active session expires: {mounted ? formatIndianDateTime(portalExpiresAt, '') : ''}
                               </div>
                             </div>
                           )}

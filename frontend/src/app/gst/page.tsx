@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import DashboardLayout from "@/components/DashboardLayout";
+import { formatIndianDateTime } from "@/lib/format/indianFormat";
 import FeaturePaywallGate from "@/components/billing/FeaturePaywallGate";
 import PortalCreditLedgerCard from "@/components/gst/PortalCreditLedgerCard";
 import GSTR3BEditor from "@/components/gst/GSTR3BEditor";
@@ -1187,7 +1188,7 @@ export default function UnifiedGSTWorkspacePage() {
                         <td className="p-2.5 font-mono">{e.ack_no || "-"}</td>
                         <td className="p-2.5 font-mono truncate max-w-[260px]">{e.irn || "-"}</td>
                         <td className="p-2.5 font-semibold">{e.status}</td>
-                        <td className="p-2.5 text-muted-foreground">{e.created_at ? new Date(e.created_at).toLocaleString() : "-"}</td>
+                        <td className="p-2.5 text-muted-foreground">{e.created_at ? formatIndianDateTime(e.created_at) : "-"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1234,7 +1235,7 @@ export default function UnifiedGSTWorkspacePage() {
                         <td className="p-2.5 font-mono font-bold">{ewb.eway_bill_number || "-"}</td>
                         <td className="p-2.5 font-mono">{ewb.vehicle_number || "-"}</td>
                         <td className="p-2.5 font-semibold">{ewb.status}</td>
-                        <td className="p-2.5 text-muted-foreground">{ewb.created_at ? new Date(ewb.created_at).toLocaleString() : "-"}</td>
+                        <td className="p-2.5 text-muted-foreground">{ewb.created_at ? formatIndianDateTime(ewb.created_at) : "-"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1322,7 +1323,7 @@ export default function UnifiedGSTWorkspacePage() {
                     <tbody className="divide-y divide-border/50">
                       {auditLogs.map((log) => (
                         <tr key={log.id}>
-                          <td className="p-2.5 text-muted-foreground">{new Date(log.created_at).toLocaleString()}</td>
+                          <td className="p-2.5 text-muted-foreground">{formatIndianDateTime(log.created_at)}</td>
                           <td className="p-2.5 font-semibold">{log.action}</td>
                           <td className="p-2.5 font-mono text-[11px]">{log.endpoint}</td>
                           <td className="p-2.5">

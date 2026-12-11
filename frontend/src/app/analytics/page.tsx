@@ -6222,7 +6222,7 @@ function AnalyticsHubContent() {
                     type="text"
                     value={snapshotPeriodLabel}
                     onChange={(e) => setSnapshotPeriodLabel(e.target.value)}
-                    placeholder={`e.g. ${new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })} Review, Pre-Diwali Baseline, Q3 Checkpoint`}
+                    placeholder={`e.g. ${new Date().toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })} Review, Pre-Diwali Baseline, Q3 Checkpoint`}
                     className="w-full px-3 py-2 rounded-xl bg-muted/40 border border-border/50 text-foreground text-xs focus:outline-hidden focus:ring-2 focus:ring-primary/40"
                   />
                   <span className="text-[10px] text-muted-foreground mt-0.5 block">
