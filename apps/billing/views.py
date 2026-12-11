@@ -50,8 +50,8 @@ class SubscriptionPlanListView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        # Ensure full approved plan catalog (annual + monthly + quarterly) is synced
-        if SubscriptionPlan.objects.count() < 12:
+        # Ensure full approved plan catalog (annual + monthly + quarterly) and trial_days are synced
+        if SubscriptionPlan.objects.count() < 12 or SubscriptionPlan.objects.filter(is_active=True, trial_days=0).exists():
             EntitlementService.sync_default_plans()
 
         plans = SubscriptionPlan.objects.filter(is_active=True).order_by('tier_order')
