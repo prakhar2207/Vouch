@@ -212,6 +212,9 @@ class InvoiceService:
         """
         Renders a clean, official PDF invoice using ReportLab.
         """
+        from xml.sax.saxutils import escape
+        from apps.documents.renderers.base import FONTS_LOADED, format_indian_number
+
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(
             buffer,
@@ -222,13 +225,20 @@ class InvoiceService:
             bottomMargin=15 * mm
         )
 
+        fnt = 'Roboto' if FONTS_LOADED else 'Helvetica'
+        fnt_b = 'Roboto-Bold' if FONTS_LOADED else 'Helvetica-Bold'
+        curr = '\u20B9' if FONTS_LOADED else 'Rs. '
+
         styles = getSampleStyleSheet()
-        normal = styles['Normal']
+        normal = ParagraphStyle('InvNormal', parent=styles['Normal'], fontName=fnt, fontSize=9, leading=12)
+        bold_normal = ParagraphStyle('InvBoldNormal', parent=normal, fontName=fnt_b)
+        th_left = ParagraphStyle('InvTHL', parent=normal, fontName=fnt_b, textColor=colors.white)
+        th_right = ParagraphStyle('InvTHR', parent=normal, fontName=fnt_b, textColor=colors.white, alignment=TA_RIGHT)
 
         title_style = ParagraphStyle(
             'InvTitle',
             parent=styles['Heading1'],
-            fontName='Helvetica-Bold',
+            fontName=fnt_b,
             fontSize=18,
             leading=22,
             textColor=colors.HexColor('#162C5B'),
@@ -238,7 +248,7 @@ class InvoiceService:
         sub_style = ParagraphStyle(
             'InvSub',
             parent=normal,
-            fontName='Helvetica',
+            fontName=fnt,
             fontSize=9,
             leading=12,
             textColor=colors.HexColor('#555555')
@@ -247,7 +257,7 @@ class InvoiceService:
         right_style = ParagraphStyle(
             'InvRight',
             parent=normal,
-            fontName='Helvetica',
+            fontName=fnt,
             fontSize=9,
             leading=12,
             alignment=TA_RIGHT
@@ -256,7 +266,7 @@ class InvoiceService:
         bold_right = ParagraphStyle(
             'InvBoldRight',
             parent=normal,
-            fontName='Helvetica-Bold',
+            fontName=fnt_b,
             fontSize=9,
             leading=12,
             alignment=TA_RIGHT
@@ -266,19 +276,27 @@ class InvoiceService:
 
         # Header Table: Provider vs Invoice Meta
         provider_info = [
-            Paragraph("<b>SriLekh Accounting Cloud</b>", normal),
+            Paragraph("<b>SriLekh Accounting Cloud</b>", bold_normal),
             Paragraph("SaaS Subscription Billing", sub_style),
             Paragraph("Website: https://srilekh.com", sub_style),
             Paragraph("Support: support@srilekh.com", sub_style),
         ]
 
+        inv_date_str = invoice.invoice_date.strftime('%d/%m/%Y') if invoice.invoice_date else 'N/A'
+        pay_ref = escape(str(invoice.transaction.razorpay_payment_id)) if invoice.transaction and invoice.transaction.razorpay_payment_id else 'N/A'
+        status_label = escape(str(invoice.status or 'paid').replace('_', ' ').upper())
+
         invoice_meta = [
             Paragraph("<b>TAX INVOICE / RECEIPT</b>", title_style),
-            Paragraph(f"<b>Invoice No:</b> {invoice.invoice_number}", right_style),
-            Paragraph(f"<b>Date:</b> {invoice.invoice_date.strftime('%d-%b-%Y')}", right_style),
-            Paragraph(f"<b>Status:</b> PAID", bold_right),
-            Paragraph(f"<b>Payment Ref:</b> {invoice.transaction.razorpay_payment_id if invoice.transaction else 'N/A'}", right_style),
+            Paragraph(f"<b>Invoice No:</b> {escape(str(invoice.invoice_number))}", right_style),
+            Paragraph(f"<b>Date:</b> {inv_date_str}", right_style),
+            Paragraph(f"<b>Status:</b> {status_label}", bold_right),
+            Paragraph(f"<b>Payment Ref:</b> {pay_ref}", right_style),
         ]
+        if invoice.razorpay_invoice_id:
+            invoice_meta.append(
+                Paragraph(f"<b>Razorpay Inv:</b> {escape(str(invoice.razorpay_invoice_id))}", right_style)
+            )
 
         header_data = [[provider_info, invoice_meta]]
         header_table = Table(header_data, colWidths=[90 * mm, 90 * mm])
@@ -289,15 +307,15 @@ class InvoiceService:
         story.append(header_table)
         story.append(Spacer(1, 10))
 
-        # Bill To Card
+        # Bill To Card (XML-escaped to prevent crashes on '&' in company names)
         cust_lines = [
-            f"<b>Bill To:</b> {invoice.customer_name}",
-            f"<b>Email:</b> {invoice.customer_email}",
+            f"<b>Bill To:</b> {escape(str(invoice.customer_name or ''))}",
+            f"<b>Email:</b> {escape(str(invoice.customer_email or ''))}",
         ]
         if invoice.customer_address:
-            cust_lines.append(f"<b>Address:</b> {invoice.customer_address}")
+            cust_lines.append(f"<b>Address:</b> {escape(str(invoice.customer_address))}")
         if invoice.customer_gstin:
-            cust_lines.append(f"<b>GSTIN:</b> {invoice.customer_gstin}")
+            cust_lines.append(f"<b>GSTIN:</b> {escape(str(invoice.customer_gstin))}")
 
         bill_to_data = [[Paragraph("<br/>".join(cust_lines), normal)]]
         bill_to_table = Table(bill_to_data, colWidths=[180 * mm])
@@ -309,17 +327,20 @@ class InvoiceService:
         story.append(bill_to_table)
         story.append(Spacer(1, 15))
 
+        p_start = invoice.billing_period_start.strftime('%d/%m/%Y') if invoice.billing_period_start else ''
+        p_end = invoice.billing_period_end.strftime('%d/%m/%Y') if invoice.billing_period_end else ''
+
         # Line Items Table
         items_data = [
             [
-                Paragraph("<b>Description</b>", normal),
-                Paragraph("<b>Period</b>", normal),
-                Paragraph("<b>Taxable Amount</b>", bold_right),
+                Paragraph("<b>Description</b>", th_left),
+                Paragraph("<b>Period</b>", th_left),
+                Paragraph("<b>Taxable Amount</b>", th_right),
             ],
             [
-                Paragraph(f"<b>{invoice.plan_name}</b><br/>{invoice.plan_description}", sub_style),
-                Paragraph(f"{invoice.billing_period_start.strftime('%d-%b-%Y')} to {invoice.billing_period_end.strftime('%d-%b-%Y')}", sub_style),
-                Paragraph(f"₹{invoice.taxable_amount_rupees:,.2f}", right_style),
+                Paragraph(f"<b>{escape(str(invoice.plan_name or ''))}</b><br/>{escape(str(invoice.plan_description or ''))}", sub_style),
+                Paragraph(f"{p_start} to {p_end}", sub_style),
+                Paragraph(f"{curr}{format_indian_number(invoice.taxable_amount_rupees)}", right_style),
             ]
         ]
 
@@ -327,21 +348,21 @@ class InvoiceService:
         if invoice.cgst_amount_paise > 0 or invoice.sgst_amount_paise > 0:
             items_data.append([
                 "", Paragraph("Central GST (CGST 9%)", sub_style),
-                Paragraph(f"₹{Decimal(invoice.cgst_amount_paise)/100:,.2f}", right_style)
+                Paragraph(f"{curr}{format_indian_number(Decimal(invoice.cgst_amount_paise)/100)}", right_style)
             ])
             items_data.append([
                 "", Paragraph("State GST (SGST 9%)", sub_style),
-                Paragraph(f"₹{Decimal(invoice.sgst_amount_paise)/100:,.2f}", right_style)
+                Paragraph(f"{curr}{format_indian_number(Decimal(invoice.sgst_amount_paise)/100)}", right_style)
             ])
         elif invoice.igst_amount_paise > 0:
             items_data.append([
                 "", Paragraph("Integrated GST (IGST 18%)", sub_style),
-                Paragraph(f"₹{Decimal(invoice.igst_amount_paise)/100:,.2f}", right_style)
+                Paragraph(f"{curr}{format_indian_number(Decimal(invoice.igst_amount_paise)/100)}", right_style)
             ])
 
         items_data.append([
-            "", Paragraph("<b>Total Payable (INR)</b>", normal),
-            Paragraph(f"<b>₹{invoice.total_amount_rupees:,.2f}</b>", bold_right)
+            "", Paragraph("<b>Total Payable (INR)</b>", bold_normal),
+            Paragraph(f"<b>{curr}{format_indian_number(invoice.total_amount_rupees)}</b>", bold_right)
         ])
 
         items_table = Table(items_data, colWidths=[80 * mm, 55 * mm, 45 * mm])
