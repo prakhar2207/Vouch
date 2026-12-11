@@ -366,3 +366,145 @@ class InvoiceService:
         doc.build(story)
         buffer.seek(0)
         return buffer.getvalue()
+
+    @classmethod
+    def record_invoice_as_purchase_voucher(cls, invoice: BillingInvoice, user) -> Tuple[object, bool]:
+        """
+        Opt-in: Records a paid SriLekh subscription BillingInvoice as a PURCHASE Voucher
+        (Software & SaaS Subscriptions expense + Input GST vs SriLekh Accounting Cloud creditor).
+        Idempotent per (company, reference_number=invoice.invoice_number).
+        """
+        from django.core.exceptions import ValidationError
+        from apps.accounting.models import Voucher, LedgerEntry
+        from apps.accounting.services.sequence_service import InvoiceSequenceService
+        from apps.ledgers.models import LedgerGroup, Ledger
+
+        if invoice.status not in ('paid', 'partially_refunded'):
+            raise ValidationError("Only paid subscription invoices can be recorded in Purchase Bills.")
+        if (invoice.total_amount_paise or 0) <= 0:
+            raise ValidationError("Zero-amount subscription invoices cannot be recorded as a purchase expense.")
+
+        company = invoice.company
+
+        with transaction.atomic():
+            locked_inv = BillingInvoice.objects.select_for_update().get(id=invoice.id)
+
+            existing = (
+                Voucher.objects.filter(
+                    company=company,
+                    voucher_type='PURCHASE',
+                    reference_number=locked_inv.invoice_number,
+                )
+                .exclude(status__in=['CANCELLED', 'REVERSED', 'SUPERSEDED'])
+                .first()
+            )
+            if existing:
+                return existing, False
+
+            voucher_number, fy = InvoiceSequenceService.get_next_number(
+                company, 'PURCHASE', locked_inv.invoice_date
+            )
+
+            creditor_group, _ = LedgerGroup.objects.get_or_create(
+                company=company,
+                name="Sundry Creditors",
+                defaults={"nature": "LIABILITY"},
+            )
+            supplier_ledger, _ = Ledger.objects.get_or_create(
+                company=company,
+                name="SriLekh Accounting Cloud",
+                defaults={
+                    "group": creditor_group,
+                    "ledger_type": "SUPPLIER",
+                    "email": "billing@srilekh.com",
+                },
+            )
+
+            expense_group, _ = LedgerGroup.objects.get_or_create(
+                company=company,
+                name="Indirect Expenses",
+                defaults={"nature": "EXPENSE"},
+            )
+            expense_ledger, _ = Ledger.objects.get_or_create(
+                company=company,
+                name="Software & SaaS Subscriptions",
+                defaults={
+                    "group": expense_group,
+                    "ledger_type": "EXPENSE",
+                },
+            )
+
+            tax_group, _ = LedgerGroup.objects.get_or_create(
+                company=company,
+                name="Duties & Taxes",
+                defaults={"nature": "LIABILITY"},
+            )
+
+            taxable = Decimal(locked_inv.taxable_amount_paise) / Decimal('100')
+            cgst = Decimal(locked_inv.cgst_amount_paise) / Decimal('100')
+            sgst = Decimal(locked_inv.sgst_amount_paise) / Decimal('100')
+            igst = Decimal(locked_inv.igst_amount_paise) / Decimal('100')
+            total = Decimal(locked_inv.total_amount_paise) / Decimal('100')
+
+            # Guarantee exact double-entry equilibrium: Debits == Credits
+            diff = total - (taxable + cgst + sgst + igst)
+            if diff != Decimal('0.00'):
+                taxable += diff
+
+            narration = (
+                f"SriLekh Subscription ({locked_inv.plan_name}) - "
+                f"Invoice {locked_inv.invoice_number} "
+                f"({locked_inv.billing_period_start} to {locked_inv.billing_period_end})"
+            )
+
+            vch = Voucher.objects.create(
+                company=company,
+                financial_year=fy,
+                voucher_type='PURCHASE',
+                voucher_number=voucher_number,
+                reference_number=locked_inv.invoice_number,
+                voucher_date=locked_inv.invoice_date,
+                party_ledger=supplier_ledger,
+                created_by=user,
+                total_amount=total,
+                status='POSTED',
+                narration=narration,
+            )
+
+            if taxable > 0:
+                LedgerEntry.objects.create(
+                    company=company,
+                    voucher=vch,
+                    ledger=expense_ledger,
+                    debit_amount=taxable,
+                    credit_amount=Decimal('0.00'),
+                )
+
+            for tax_name, tax_amt in (
+                ("Input CGST", cgst),
+                ("Input SGST", sgst),
+                ("Input IGST", igst),
+            ):
+                if tax_amt > 0:
+                    tax_ldr, _ = Ledger.objects.get_or_create(
+                        company=company,
+                        name=tax_name,
+                        defaults={"group": tax_group, "ledger_type": "TAX"},
+                    )
+                    LedgerEntry.objects.create(
+                        company=company,
+                        voucher=vch,
+                        ledger=tax_ldr,
+                        debit_amount=tax_amt,
+                        credit_amount=Decimal('0.00'),
+                    )
+
+            LedgerEntry.objects.create(
+                company=company,
+                voucher=vch,
+                ledger=supplier_ledger,
+                debit_amount=Decimal('0.00'),
+                credit_amount=total,
+            )
+
+            return vch, True
