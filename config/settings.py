@@ -94,6 +94,7 @@ INSTALLED_APPS = [
     'apps.common',
     'apps.billing',
     'apps.payments',
+    'apps.ca_practice',
 ]
 
 AUTH_USER_MODEL = 'accounts.User'

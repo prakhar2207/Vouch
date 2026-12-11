@@ -1082,6 +1082,24 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <span>Settings</span>
                     </Link>
                   )}
+                  {canManageSettings && (
+                    <Link
+                      href="/settings/ca-requests"
+                      onClick={() => setIsUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-foreground hover:bg-muted/70 transition-colors"
+                    >
+                      <Users className="w-3.5 h-3.5 text-muted-foreground" />
+                      <span>CA Access Requests</span>
+                    </Link>
+                  )}
+                  <Link
+                    href="/ca"
+                    onClick={() => setIsUserMenuOpen(false)}
+                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-foreground hover:bg-muted/70 transition-colors"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-primary" />
+                    <span>CA Practice Workspace</span>
+                  </Link>
                   <Link
                     href={!billingLoading && !billingEntitlements?.has_paid_access ? (trialEligible ? "/pricing?trial=1" : "/pricing") : "/settings/billing"}
                     onClick={() => setIsUserMenuOpen(false)}

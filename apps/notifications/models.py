@@ -46,7 +46,7 @@ class Notification(models.Model):
         ordering = ['-created_at']
         constraints = [
             models.UniqueConstraint(fields=["user", "company", "event_key"], condition=~models.Q(event_key=""), name="uniq_notification_user_company_event"),
-            models.CheckConstraint(check=models.Q(event_key="") | models.Q(company__isnull=False), name="notification_event_requires_company"),
+            models.CheckConstraint(condition=models.Q(event_key="") | models.Q(company__isnull=False), name="notification_event_requires_company"),
         ]
         indexes = [models.Index(fields=["user", "company", "is_read", "created_at"]), models.Index(fields=["push_status", "next_push_attempt_at"])]
 

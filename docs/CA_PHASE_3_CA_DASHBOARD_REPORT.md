@@ -1,0 +1,5 @@
+# CA Phase 3: Practice Dashboard & Multi-Client Experience Report
+
+- **Backend:** `CADashboardSummaryAPIView` (`GET /api/v1/ca/dashboard/`) in [phase3_6_views.py](file:///C:/Users/prakh/OneDrive/Desktop/projects/B2B-ca-phase1/apps/ca_practice/phase3_6_views.py) computes real DB counts across authorized engagements (`active_clients_count`, `pending_compliance_count`, `overdue_compliance_count`, `upcoming_30d_deadlines_count`, `documents_awaited_count`, `tax_under_preparation_count`, `awaiting_taxpayer_action_count`, `filed_confirmed_count`).
+- **Frontend:** [ca/page.tsx](file:///C:/Users/prakh/OneDrive/Desktop/projects/B2B-ca-phase1/frontend/src/app/ca/page.tsx), [ca/clients/page.tsx](file:///C:/Users/prakh/OneDrive/Desktop/projects/B2B-ca-phase1/frontend/src/app/ca/clients/page.tsx), and [CALayout.tsx](file:///C:/Users/prakh/OneDrive/Desktop/projects/B2B-ca-phase1/frontend/src/components/ca/CALayout.tsx) Client Switcher.
+- **Zero Fake Counts:** All dashboard metrics come directly from SQL queries scoped by `CADelegatedAccessService.get_authorized_engagements_queryset`.
