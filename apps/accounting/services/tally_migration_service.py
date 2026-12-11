@@ -796,6 +796,7 @@ class TallyMigrationService:
         used_vnums_by_fy: Dict[Any, set] = {}
         auto_seq_by_type: Dict[str, int] = {}
         modified_products: Dict[Any, Product] = {}
+        affected_party_ids = set()
 
         def resolve_unique_voucher_number(fy: FinancialYear, v_type: str, raw_v_num: str) -> str:
             if fy.id not in used_vnums_by_fy:
@@ -902,6 +903,8 @@ class TallyMigrationService:
                 status="POSTED",
             )
             created_vouchers += 1
+            if party_ldr and v_type in ("PAYMENT", "RECEIPT", "PURCHASE", "SALES"):
+                affected_party_ids.add(party_ldr.id)
 
             for e_data in v_data["entries"]:
                 ldr = ledger_cache.get(e_data["ledger_name"].lower())
@@ -971,6 +974,42 @@ class TallyMigrationService:
         for prod in modified_products.values():
             prod.save(update_fields=["stock_quantity"])
 
+        # Auto-allocate unallocated Payment/Receipt vouchers against open Bills/Invoices (FIFO per party)
+        created_allocations = 0
+        if affected_party_ids:
+            from apps.accounting.models import PaymentAllocation
+            from apps.accounting.services.allocation_service import PaymentAllocationService
+
+            parties_with_bills = set(
+                Voucher.objects.filter(
+                    company=company,
+                    party_ledger_id__in=affected_party_ids,
+                    voucher_type__in=["PURCHASE", "OPENING_BILL", "SALES", "OPENING_INVOICE"],
+                    status="POSTED",
+                ).values_list("party_ledger_id", flat=True).distinct()
+            )
+            if parties_with_bills:
+                already_allocated_pmt_ids = set(
+                    PaymentAllocation.objects.filter(
+                        company=company,
+                        payment_voucher__party_ledger_id__in=parties_with_bills,
+                    ).values_list("payment_voucher_id", flat=True).distinct()
+                )
+                unallocated_pmts = (
+                    Voucher.objects.filter(
+                        company=company,
+                        party_ledger_id__in=parties_with_bills,
+                        voucher_type__in=["PAYMENT", "RECEIPT"],
+                        status="POSTED",
+                    )
+                    .exclude(id__in=already_allocated_pmt_ids)
+                    .defer("attachment_data", "attachment_mime")
+                    .order_by("voucher_date", "created_at")
+                )
+                for pmt in unallocated_pmts:
+                    allocs = PaymentAllocationService.auto_allocate_voucher(pmt)
+                    created_allocations += len(allocs)
+
         audit_report = {
             "company_name": company.name,
             "migrated_by": user.email,
@@ -984,6 +1023,7 @@ class TallyMigrationService:
                 "ledger_entries": created_entries,
                 "voucher_items": created_voucher_items,
                 "inventory_entries": created_inventory_entries,
+                "allocations_created": created_allocations,
             },
             "opening_balance_equilibrium": preview["opening_balances"],
             "reconciliation_status": (

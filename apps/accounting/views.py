@@ -3668,15 +3668,29 @@ class PurchasePeriodSummaryAPIView(APIView):
 
         total_input_gst = input_cgst + input_sgst + input_igst
 
-        # Payment Allocations against these purchases
+        from apps.accounting.services.allocation_service import PaymentAllocationService
+
+        # Cash-settled purchases are paid at point of purchase and never have PaymentAllocation rows
+        cash_paid_ids = set()
+        cash_paid_total = Decimal('0.00')
+        for pv in p_qs.select_related('party_ledger', 'party_ledger__group').only(
+            'id', 'total_amount', 'buyer_name',
+            'party_ledger__ledger_type', 'party_ledger__name', 'party_ledger__group__name',
+        ):
+            if PaymentAllocationService.is_cash_voucher(pv):
+                cash_paid_ids.add(pv.id)
+                cash_paid_total += (pv.total_amount or Decimal('0.00'))
+
+        # Payment Allocations against non-cash purchases (avoid double-counting any cash bill)
+        non_cash_p_ids = [pid for pid in p_ids if pid not in cash_paid_ids]
         alloc_agg = PaymentAllocation.objects.filter(
-            invoice_voucher_id__in=p_ids
+            invoice_voucher_id__in=non_cash_p_ids
         ).aggregate(
             tot_paid=Sum('allocated_amount'),
             cnt_paid=Count('invoice_voucher_id', distinct=True)
         )
-        paid_purchases = alloc_agg['tot_paid'] or Decimal('0.00')
-        paid_count = alloc_agg['cnt_paid'] or 0
+        paid_purchases = cash_paid_total + (alloc_agg['tot_paid'] or Decimal('0.00'))
+        paid_count = len(cash_paid_ids) + (alloc_agg['cnt_paid'] or 0)
         unpaid_purchases = max(Decimal('0.00'), total_purchases - paid_purchases)
         unpaid_count = max(0, purchase_count - paid_count)
 
