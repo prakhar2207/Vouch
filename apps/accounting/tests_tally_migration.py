@@ -170,6 +170,63 @@ class TallyMigrationServiceTests(TestCase):
         self.assertEqual(sum(e.debit_amount for e in entries), Decimal("45312.00"))
         self.assertEqual(sum(e.credit_amount for e in entries), Decimal("45312.00"))
 
+    def test_separate_transactions_import_links_existing_party_and_gstin(self):
+        masters_xml = """<ENVELOPE>
+          <BODY><IMPORTDATA><REQUESTDATA>
+            <TALLYMESSAGE>
+              <LEDGER NAME="Mittal Brothers">
+                <PARENT>Sundry Creditors</PARENT>
+                <PARTYGSTIN>09AICPM3565E1ZA</PARTYGSTIN>
+              </LEDGER>
+            </TALLYMESSAGE>
+          </REQUESTDATA></IMPORTDATA></BODY>
+        </ENVELOPE>"""
+        tx_xml = """<ENVELOPE>
+          <BODY><IMPORTDATA><REQUESTDATA>
+            <TALLYMESSAGE>
+              <VOUCHER VCHTYPE="Purchase">
+                <VOUCHERNUMBER>275</VOUCHERNUMBER>
+                <DATE>20260306</DATE>
+                <PARTYLEDGERNAME>Mittal Brothers</PARTYLEDGERNAME>
+                <PARTYGSTIN>09AICPM3565E1ZA</PARTYGSTIN>
+                <ALLLEDGERENTRIES.LIST>
+                  <LEDGERNAME>Mittal Brothers</LEDGERNAME>
+                  <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+                  <AMOUNT>42480.00</AMOUNT>
+                </ALLLEDGERENTRIES.LIST>
+                <ALLLEDGERENTRIES.LIST>
+                  <LEDGERNAME>S-Gst</LEDGERNAME>
+                  <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+                  <AMOUNT>-3240.00</AMOUNT>
+                </ALLLEDGERENTRIES.LIST>
+                <ALLLEDGERENTRIES.LIST>
+                  <LEDGERNAME>C-Gst</LEDGERNAME>
+                  <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+                  <AMOUNT>-3240.00</AMOUNT>
+                </ALLLEDGERENTRIES.LIST>
+                <ALLINVENTORYENTRIES.LIST>
+                  <STOCKITEMNAME>Cement</STOCKITEMNAME>
+                  <ACCOUNTINGALLOCATIONS.LIST>
+                    <LEDGERNAME>Purchase Cement</LEDGERNAME>
+                    <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+                    <AMOUNT>-36000.00</AMOUNT>
+                  </ACCOUNTINGALLOCATIONS.LIST>
+                </ALLINVENTORYENTRIES.LIST>
+              </VOUCHER>
+            </TALLYMESSAGE>
+          </REQUESTDATA></IMPORTDATA></BODY>
+        </ENVELOPE>"""
+        TallyMigrationService.execute_migration(
+            TallyMigrationService.parse_tally_xml(masters_xml), self.company, self.user
+        )
+        TallyMigrationService.execute_migration(
+            TallyMigrationService.parse_tally_xml(tx_xml), self.company, self.user
+        )
+        vch = Voucher.objects.get(company=self.company, voucher_number="275")
+        self.assertIsNotNone(vch.party_ledger)
+        self.assertEqual(vch.party_ledger.name, "Mittal Brothers")
+        self.assertEqual(vch.party_ledger.gstin, "09AICPM3565E1ZA")
+
     def test_utf16_tally_xml_with_control_char_refs(self):
         from apps.accounting.services.universal_import_service import UniversalImportService
         tally_xml = (

@@ -190,6 +190,7 @@ class TallyMigrationService:
                 v_num = (vch_el.findtext("VOUCHERNUMBER") or "").strip()
                 v_date_str = (vch_el.findtext("DATE") or "").strip()
                 party_name = (vch_el.findtext("PARTYLEDGERNAME") or "").strip()
+                party_gstin = (vch_el.findtext("PARTYGSTIN") or "").strip()
 
                 # Parse date (format YYYYMMDD or YYYY-MM-DD)
                 v_date = None
@@ -240,6 +241,7 @@ class TallyMigrationService:
                         "voucher_number": v_num,
                         "voucher_date": v_date,
                         "party_name": party_name,
+                        "party_gstin": party_gstin,
                         "entries": entries
                     })
 
@@ -359,8 +361,10 @@ class TallyMigrationService:
             created_groups += 1
             return grp
 
-        # 1. Migrate Ledgers
-        ledger_cache: Dict[str, Ledger] = {}
+        # 1. Migrate Ledgers (preload existing company ledgers so separate Transactions.xml imports link properly)
+        ledger_cache: Dict[str, Ledger] = {
+            l.name.lower(): l for l in Ledger.objects.filter(company=company)
+        }
         for l_data in parsed_data.get("ledgers", []):
             parent_name = l_data.get("parent_group") or "Current Assets"
             mapping = TALLY_GROUP_MAPPINGS.get(parent_name.lower())
@@ -384,6 +388,15 @@ class TallyMigrationService:
                     "address": l_data.get("address") or None
                 }
             )
+            if not created:
+                update_fields = []
+                for field in ("gstin", "email", "phone", "address"):
+                    val = l_data.get(field)
+                    if val and not getattr(ldr, field, None):
+                        setattr(ldr, field, val)
+                        update_fields.append(field)
+                if update_fields:
+                    ldr.save(update_fields=update_fields)
             ledger_cache[ldr.name.lower()] = ldr
             if created:
                 created_ledgers += 1
@@ -414,13 +427,51 @@ class TallyMigrationService:
             if v_dr != v_cr or v_dr == Decimal('0.00'):
                 continue  # Skip imbalanced vouchers
 
-            party_ldr = ledger_cache.get(v_data.get("party_name", "").lower())
+            party_name = (v_data.get("party_name") or "").strip()
+            party_gstin = (v_data.get("party_gstin") or "").strip()
+            party_ldr = ledger_cache.get(party_name.lower()) if party_name else None
+            if party_name and not party_ldr:
+                if v_data["voucher_type"] in ("PURCHASE", "DEBIT_NOTE"):
+                    p_grp = get_or_create_group("Sundry Creditors", fallback_nature="LIABILITY")
+                    p_type = "SUPPLIER"
+                elif v_data["voucher_type"] in ("SALES", "CREDIT_NOTE"):
+                    p_grp = get_or_create_group("Sundry Debtors", fallback_nature="ASSET")
+                    p_type = "CUSTOMER"
+                else:
+                    p_grp = get_or_create_group("Suspense / General", fallback_nature="ASSET")
+                    p_type = "GENERAL"
+                party_ldr = Ledger.objects.create(
+                    company=company,
+                    group=p_grp,
+                    name=party_name,
+                    ledger_type=p_type,
+                    gstin=party_gstin or None,
+                )
+                ledger_cache[party_name.lower()] = party_ldr
+                created_ledgers += 1
+            elif party_ldr and party_gstin and not party_ldr.gstin:
+                party_ldr.gstin = party_gstin
+                party_ldr.save(update_fields=["gstin"])
+
             v_date = v_data["voucher_date"]
             v_fy = next(
                 (fy for fy in company_fys if fy.start_date <= v_date <= fy.end_date),
                 None,
             )
             v_num = v_data["voucher_number"]
+            existing_same = Voucher.objects.filter(
+                company=company,
+                financial_year=v_fy,
+                voucher_number=v_num,
+                voucher_type=v_data["voucher_type"],
+                voucher_date=v_date,
+            ).first()
+            if existing_same:
+                if party_ldr and not existing_same.party_ledger:
+                    existing_same.party_ledger = party_ldr
+                    existing_same.save(update_fields=["party_ledger"])
+                continue
+
             if v_fy and Voucher.objects.filter(
                 company=company, financial_year=v_fy, voucher_number=v_num
             ).exists():
