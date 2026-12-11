@@ -47,6 +47,16 @@ interface PreviewData {
     difference: number;
     is_balanced: boolean;
   };
+  summary?: {
+    total_groups?: number;
+    total_ledgers: number;
+    total_stock_items: number;
+    total_vouchers: number;
+    valid_vouchers: number;
+    imbalanced_vouchers_count: number;
+    inventory_lines_count?: number;
+    voucher_type_breakdown?: Record<string, number>;
+  };
   summary_text?: string;
   status: string;
 }
@@ -60,9 +70,14 @@ function UniversalImportContent() {
   const { toast } = useToast();
   const { activeCompany } = useCompany();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mastersInputRef = useRef<HTMLInputElement>(null);
+  const transactionsInputRef = useRef<HTMLInputElement>(null);
 
+  const [importMode, setImportMode] = useState<"standard" | "tally_dual">("tally_dual");
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [mastersFile, setMastersFile] = useState<File | null>(null);
+  const [transactionsFile, setTransactionsFile] = useState<File | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [importing, setImporting] = useState(false);
 
@@ -75,11 +90,15 @@ function UniversalImportContent() {
   // Clear states when file is removed
   const resetUpload = () => {
     setSelectedFile(null);
+    setMastersFile(null);
+    setTransactionsFile(null);
     setParsedInfo(null);
     setPreview(null);
     setCustomMappings({});
     setImportSuccess(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
+    if (mastersInputRef.current) mastersInputRef.current.value = "";
+    if (transactionsInputRef.current) transactionsInputRef.current.value = "";
   };
 
   const handleDrag = (e: React.DragEvent) => {
@@ -151,13 +170,61 @@ function UniversalImportContent() {
     }
   };
 
+  const handleAnalyzeTallyDual = async () => {
+    if (!mastersFile && !transactionsFile) return;
+    setAnalyzing(true);
+    setImportSuccess(null);
+
+    const token = getAccessToken();
+    const formData = new FormData();
+    if (mastersFile) formData.append("masters_file", mastersFile);
+    if (transactionsFile) formData.append("transactions_file", transactionsFile);
+    if (activeCompany?.id) {
+      formData.append("company_id", activeCompany.id);
+    }
+
+    try {
+      const res = await axios.post(`${API_BASE_URL}/api/v1/accounting/import/preview/`, formData, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "multipart/form-data",
+        },
+      });
+
+      if (res.data.success) {
+        setParsedInfo(res.data.parsed_info);
+        setPreview(res.data.preview);
+        setCustomMappings(res.data.parsed_info?.mapped_columns || {});
+        toast.success(
+          "Tally Files Analyzed",
+          res.data.parsed_info?.summary_text || "Ready to import Masters & Transactions"
+        );
+      } else {
+        toast.error("Analysis Failed", res.data.error || "Unable to parse Tally XML files.");
+      }
+    } catch (err: any) {
+      console.error(err);
+      toast.error(
+        "File Error",
+        err.response?.data?.error || "Could not parse the uploaded Tally XML files."
+      );
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
   const handleExecuteImport = async () => {
-    if (!selectedFile) return;
+    if (!selectedFile && !mastersFile && !transactionsFile) return;
     setImporting(true);
 
     const token = getAccessToken();
     const formData = new FormData();
-    formData.append("file", selectedFile);
+    if (importMode === "tally_dual" && (mastersFile || transactionsFile)) {
+      if (mastersFile) formData.append("masters_file", mastersFile);
+      if (transactionsFile) formData.append("transactions_file", transactionsFile);
+    } else if (selectedFile) {
+      formData.append("file", selectedFile);
+    }
     if (activeCompany?.id) {
       formData.append("company_id", activeCompany.id);
     }
@@ -345,57 +412,207 @@ function UniversalImportContent() {
 
         {/* Upload Zone */}
         {!importSuccess && !preview && (
-          <div
-            onDragEnter={handleDrag}
-            onDragLeave={handleDrag}
-            onDragOver={handleDrag}
-            onDrop={handleDrop}
-            className={`border-2 border-dashed rounded-2xl p-8 sm:p-14 text-center transition-all ${
-              dragActive
-                ? "border-primary bg-primary/5 scale-[1.01]"
-                : "border-border/80 hover:border-primary/50 bg-card/60"
-            }`}
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls,.csv,.xml"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-
-            <div className="flex flex-col items-center justify-center space-y-4 max-w-md mx-auto">
-              <div className="w-16 h-16 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shadow-inner">
-                {analyzing ? (
-                  <RefreshCw className="w-8 h-8 animate-spin" />
-                ) : (
-                  <UploadCloud className="w-8 h-8" />
-                )}
-              </div>
-
-              <div>
-                <h3 className="text-lg font-bold text-foreground">
-                  {analyzing ? "Analyzing File Structure..." : "Drop your export file here"}
-                </h3>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Supports Tally XML, Vyapar / myBillBook / Zoho Excel reports, or custom CSV
-                </p>
-              </div>
-
+          <div className="space-y-4">
+            <div className="inline-flex bg-muted/60 p-1 rounded-xl border border-border/50 text-xs">
               <button
                 type="button"
-                disabled={analyzing}
-                onClick={() => fileInputRef.current?.click()}
-                className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-xs shadow-md hover:opacity-90 transition-all cursor-pointer disabled:opacity-50"
+                onClick={() => setImportMode("tally_dual")}
+                className={`px-4 py-2 rounded-lg font-semibold transition-all cursor-pointer ${
+                  importMode === "tally_dual"
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
               >
-                {analyzing ? "Reading Headers..." : "Browse File from Computer"}
+                Tally 2-File Import (Masters + Transactions)
               </button>
-
-              <div className="text-[11px] text-muted-foreground/80 flex items-center gap-2 pt-2">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                <span>Zero Risk: Pre-flight audit lets you preview all data before saving</span>
-              </div>
+              <button
+                type="button"
+                onClick={() => setImportMode("standard")}
+                className={`px-4 py-2 rounded-lg font-semibold transition-all cursor-pointer ${
+                  importMode === "standard"
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Single File (Excel / CSV / XML)
+              </button>
             </div>
+
+            {importMode === "tally_dual" ? (
+              <div className="border border-border/60 rounded-2xl p-6 sm:p-8 bg-card/60 space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Step 1: Masters XML */}
+                  <div className="border-2 border-dashed border-border/80 hover:border-primary/50 rounded-xl p-6 text-center space-y-3 bg-background/50">
+                    <input
+                      ref={mastersInputRef}
+                      type="file"
+                      accept=".xml"
+                      onChange={(e) => setMastersFile(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                    <div className="w-11 h-11 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center mx-auto">
+                      <FileCode2 className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Part 1 — Masters</div>
+                      <div className="text-sm font-bold text-foreground mt-0.5">
+                        {mastersFile ? mastersFile.name : "Select Master.xml"}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-1">
+                        Groups, Ledgers, Opening Balances &amp; Stock Items
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={analyzing}
+                        onClick={() => mastersInputRef.current?.click()}
+                        className="px-4 py-2 rounded-lg bg-secondary text-secondary-foreground font-semibold text-xs hover:bg-secondary/80 transition-colors cursor-pointer"
+                      >
+                        {mastersFile ? "Change Master.xml" : "Browse Master.xml"}
+                      </button>
+                      {mastersFile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMastersFile(null);
+                            if (mastersInputRef.current) mastersInputRef.current.value = "";
+                          }}
+                          className="p-2 rounded-lg border border-border hover:bg-muted text-muted-foreground cursor-pointer"
+                          title="Clear Masters file"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Step 2: Transactions XML */}
+                  <div className="border-2 border-dashed border-border/80 hover:border-primary/50 rounded-xl p-6 text-center space-y-3 bg-background/50">
+                    <input
+                      ref={transactionsInputRef}
+                      type="file"
+                      accept=".xml"
+                      onChange={(e) => setTransactionsFile(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                    <div className="w-11 h-11 rounded-xl bg-primary/10 text-primary flex items-center justify-center mx-auto">
+                      <Layers className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Part 2 — Transactions</div>
+                      <div className="text-sm font-bold text-foreground mt-0.5">
+                        {transactionsFile ? transactionsFile.name : "Select Transactions.xml"}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-1">
+                        Sales, Purchases, Stock Journals, Payments &amp; Receipts
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={analyzing}
+                        onClick={() => transactionsInputRef.current?.click()}
+                        className="px-4 py-2 rounded-lg bg-secondary text-secondary-foreground font-semibold text-xs hover:bg-secondary/80 transition-colors cursor-pointer"
+                      >
+                        {transactionsFile ? "Change Transactions.xml" : "Browse Transactions.xml"}
+                      </button>
+                      {transactionsFile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTransactionsFile(null);
+                            if (transactionsInputRef.current) transactionsInputRef.current.value = "";
+                          }}
+                          className="p-2 rounded-lg border border-border hover:bg-muted text-muted-foreground cursor-pointer"
+                          title="Clear Transactions file"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-border/40">
+                  <div className="text-[11px] text-muted-foreground flex items-center gap-2">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Upload either or both Tally XML exports (supports UTF-16LE &amp; up to 100 MB per XML).</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={analyzing || (!mastersFile && !transactionsFile)}
+                    onClick={handleAnalyzeTallyDual}
+                    className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-xs shadow-md hover:opacity-90 transition-all cursor-pointer disabled:opacity-50 flex items-center gap-2 w-full sm:w-auto justify-center"
+                  >
+                    {analyzing ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>Analyzing Tally XML...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ArrowRight className="w-4 h-4" />
+                        <span>Analyze &amp; Preview Tally Data</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div
+                onDragEnter={handleDrag}
+                onDragLeave={handleDrag}
+                onDragOver={handleDrag}
+                onDrop={handleDrop}
+                className={`border-2 border-dashed rounded-2xl p-8 sm:p-14 text-center transition-all ${
+                  dragActive
+                    ? "border-primary bg-primary/5 scale-[1.01]"
+                    : "border-border/80 hover:border-primary/50 bg-card/60"
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv,.xml"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+
+                <div className="flex flex-col items-center justify-center space-y-4 max-w-md mx-auto">
+                  <div className="w-16 h-16 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shadow-inner">
+                    {analyzing ? (
+                      <RefreshCw className="w-8 h-8 animate-spin" />
+                    ) : (
+                      <UploadCloud className="w-8 h-8" />
+                    )}
+                  </div>
+
+                  <div>
+                    <h3 className="text-lg font-bold text-foreground">
+                      {analyzing ? "Analyzing File Structure..." : "Drop your export file here"}
+                    </h3>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Supports Tally XML, Vyapar / myBillBook / Zoho Excel reports, or custom CSV
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={analyzing}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-xs shadow-md hover:opacity-90 transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {analyzing ? "Reading Headers..." : "Browse File from Computer"}
+                  </button>
+
+                  <div className="text-[11px] text-muted-foreground/80 flex items-center gap-2 pt-2">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Zero Risk: Pre-flight audit lets you preview all data before saving</span>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -418,7 +635,12 @@ function UniversalImportContent() {
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    File: <span className="font-mono text-foreground font-medium">{selectedFile?.name}</span> • {preview.total_detected} total rows identified
+                    File:{" "}
+                    <span className="font-mono text-foreground font-medium">
+                      {selectedFile?.name ||
+                        [mastersFile?.name, transactionsFile?.name].filter(Boolean).join(" + ")}
+                    </span>{" "}
+                    • {preview.total_detected} total rows identified
                   </p>
                 </div>
               </div>
@@ -432,6 +654,53 @@ function UniversalImportContent() {
                 </button>
               </div>
             </div>
+
+            {/* Tally Detailed Breakdown (if available) */}
+            {preview.summary && (
+              <div className="bg-card border border-border/60 rounded-xl p-4 space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
+                  <div className="p-2.5 rounded-lg bg-muted/40">
+                    <div className="text-lg font-bold font-mono">{preview.summary.total_groups ?? 0}</div>
+                    <div className="text-[11px] text-muted-foreground">Groups</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-muted/40">
+                    <div className="text-lg font-bold font-mono">{preview.summary.total_ledgers}</div>
+                    <div className="text-[11px] text-muted-foreground">Ledgers</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-muted/40">
+                    <div className="text-lg font-bold font-mono text-amber-600 dark:text-amber-400">
+                      {preview.summary.total_stock_items}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">Stock Items</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-muted/40">
+                    <div className="text-lg font-bold font-mono text-primary">
+                      {preview.summary.valid_vouchers} / {preview.summary.total_vouchers}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">Valid Vouchers</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-muted/40">
+                    <div className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                      {preview.summary.inventory_lines_count ?? 0}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">Stock Lines</div>
+                  </div>
+                </div>
+                {preview.summary.voucher_type_breakdown &&
+                  Object.keys(preview.summary.voucher_type_breakdown).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {Object.entries(preview.summary.voucher_type_breakdown).map(([vt, cnt]) => (
+                        <span
+                          key={vt}
+                          className="px-2.5 py-1 rounded-md bg-primary/10 text-primary text-[11px] font-mono font-semibold"
+                        >
+                          {vt}: {cnt}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+              </div>
+            )}
 
             {/* Equilibrium Audit Card (if available) */}
             {preview.equilibrium && (
@@ -523,6 +792,13 @@ function UniversalImportContent() {
                           <th className="px-4 py-2.5 text-right">Opening Balance</th>
                           <th className="px-4 py-2.5">Type</th>
                         </>
+                      ) : preview.entity_type === "VOUCHERS" ? (
+                        <>
+                          <th className="px-4 py-2.5">Party</th>
+                          <th className="px-4 py-2.5">Date</th>
+                          <th className="px-4 py-2.5 text-right">Items</th>
+                          <th className="px-4 py-2.5 text-right">Amount</th>
+                        </>
                       ) : (
                         <>
                           <th className="px-4 py-2.5">SKU / Code</th>
@@ -555,6 +831,15 @@ function UniversalImportContent() {
                               }`}>
                                 {row.balance_type === "DEBIT" ? "Customer (Dr)" : "Supplier (Cr)"}
                               </span>
+                            </td>
+                          </>
+                        ) : preview.entity_type === "VOUCHERS" ? (
+                          <>
+                            <td className="px-4 py-2.5 text-muted-foreground">{row.party || "—"}</td>
+                            <td className="px-4 py-2.5 font-mono text-muted-foreground">{row.voucher_date || "—"}</td>
+                            <td className="px-4 py-2.5 font-mono text-right">{row.items_count ?? 0}</td>
+                            <td className="px-4 py-2.5 font-mono text-right font-medium">
+                              ₹{(row.amount || 0).toFixed(2)}
                             </td>
                           </>
                         ) : (

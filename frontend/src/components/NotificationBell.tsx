@@ -20,7 +20,7 @@ const urlBase64ToUint8Array = (base64String: string) => {
 
 export function NotificationBell() {
   const { toast } = useToast();
-  const { companyId } = useCompany();
+  const { companyId, availableCompanies, setActiveCompany } = useCompany();
   const [notifications, setNotifications] = useState<any[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
@@ -32,22 +32,24 @@ export function NotificationBell() {
   const initialLoad = useRef(true);
   const seenIds = useRef<Set<number>>(new Set());
   const ref = useRef<HTMLDivElement>(null);
+  const requestScope = useRef(0);
 
   const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || "";
 
   useEffect(() => {
+    const scope = ++requestScope.current;
     setNotifications([]);
     setUnreadCount(0);
     setPage(1);
     setHasMore(false);
     initialLoad.current = true;
     seenIds.current.clear();
-    fetchNotifications();
-    checkPushSubscription();
+    fetchNotifications(1, false, companyId, scope);
+    checkPushSubscription(scope);
     
     // Refresh notifications every minute
-    const interval = setInterval(fetchNotifications, 60000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => fetchNotifications(1, false, companyId, scope), 60000);
+    return () => { requestScope.current++; clearInterval(interval); };
   }, [companyId]);
 
   useEffect(() => {
@@ -60,10 +62,11 @@ export function NotificationBell() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const fetchNotifications = async (requestedPage = 1, append = false) => {
+  const fetchNotifications = async (requestedPage = 1, append = false, scopeCompanyId = companyId, scope = requestScope.current) => {
     try {
       if (!isAuthenticated()) return;
-      const res = await api.get(`/api/v1/notifications/?page=${requestedPage}&page_size=30`);
+      const res = await api.get(`/api/v1/notifications/?page=${requestedPage}&page_size=30`, { headers: { "X-Company-ID": scopeCompanyId || "" } });
+      if (scope !== requestScope.current || scopeCompanyId !== companyId) return;
       const received = Array.isArray(res.data) ? res.data : Array.isArray(res.data?.results) ? res.data.results : [];
       if (!initialLoad.current && !append) {
         received.filter((n: any) => !seenIds.current.has(n.id) && !n.is_read).forEach((n: any) => {
@@ -86,8 +89,9 @@ export function NotificationBell() {
   const markAllRead = async () => {
     try {
       if (!isAuthenticated()) return;
-      await api.post(`/api/v1/notifications/mark-read/`, {});
-      fetchNotifications();
+      const scope = requestScope.current, scopeCompanyId = companyId;
+      await api.post(`/api/v1/notifications/mark-read/`, {}, { headers: { "X-Company-ID": scopeCompanyId || "" } });
+      if (scope === requestScope.current) fetchNotifications(1, false, scopeCompanyId, scope);
     } catch (e) {
       console.error(e);
     }
@@ -96,14 +100,15 @@ export function NotificationBell() {
   const markRead = async (id: number) => {
     try {
       if (!isAuthenticated()) return;
-      await api.post(`/api/v1/notifications/${id}/mark-read/`, {});
-      fetchNotifications();
+      const scope = requestScope.current, scopeCompanyId = companyId;
+      await api.post(`/api/v1/notifications/${id}/mark-read/`, {}, { headers: { "X-Company-ID": scopeCompanyId || "" } });
+      if (scope === requestScope.current) fetchNotifications(1, false, scopeCompanyId, scope);
     } catch (e) {
       console.error(e);
     }
   };
 
-  const checkPushSubscription = async () => {
+  const checkPushSubscription = async (scope = requestScope.current) => {
     if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
       setPermission("unsupported");
       return;
@@ -112,7 +117,7 @@ export function NotificationBell() {
     try {
       const registration = await navigator.serviceWorker.ready;
       const subscription = await registration.pushManager.getSubscription();
-      if (subscription && Notification.permission === "granted") setPushEnabled(true);
+      if (scope === requestScope.current && subscription && Notification.permission === "granted") setPushEnabled(true);
     } catch (e) {
       console.error("Unable to inspect push subscription:", e);
     }
@@ -229,7 +234,13 @@ export function NotificationBell() {
                     key={n.id}
                     onClick={() => {
                       if (!n.is_read) markRead(n.id);
-                      if (n.link) window.location.href = n.link;
+                      if (n.link) {
+                        const destinationCompany = availableCompanies.find((c) => String(c.id) === String(n.company_id));
+                        if (destinationCompany && destinationCompany.id !== companyId) setActiveCompany(destinationCompany);
+                        const target = new URL(n.link, window.location.origin);
+                        if (destinationCompany) target.searchParams.set("company_id", destinationCompany.id);
+                        window.location.href = target.toString();
+                      }
                     }}
                     className={`p-4 hover:bg-muted/40 transition-colors cursor-pointer ${
                       !n.is_read ? "bg-muted/10 border-l-2 border-l-blue-500" : ""

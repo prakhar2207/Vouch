@@ -93,7 +93,7 @@ def deliver_notification_push_task(self, notification_id):
             delivery.next_attempt_at = now + timedelta(minutes=2)  # lease for worker crash recovery
             delivery.save(update_fields=["status", "attempts", "next_attempt_at"])
 
-        payload = json.dumps({"title": notification.title, "body": notification.message, "url": notification.link or "/dashboard", "notification_id": str(notification.pk)})
+        payload = json.dumps({"title": notification.title, "body": notification.message, "url": notification.link or "/dashboard", "notification_id": str(notification.pk), "company_id": str(notification.company_id or "")})
         try:
             webpush(
                 subscription_info={"endpoint": sub.endpoint, "keys": {"p256dh": sub.p256dh, "auth": sub.auth}},

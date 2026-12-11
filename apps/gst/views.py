@@ -6,6 +6,9 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
+from apps.billing.permissions import require_feature
+
+RequireGSTFeature = require_feature("gst_compliance", "GST Compliance, Portal & E-Invoicing", "Starter")
 
 from apps.companies.models import Company
 from apps.accounting.models import Voucher
@@ -49,7 +52,7 @@ class GSTINLookupAPIView(APIView):
     Validates GSTIN and auto-fetches trade name, legal name, registered address,
     state, and taxpayer status for instant party creation.
     """
-    permission_classes = [IsAuthenticated, IsCompanyMember]
+    permission_classes = [IsAuthenticated, IsCompanyMember, RequireGSTFeature]
 
     def get(self, request, gstin):
         company_id = request.headers.get('X-Company-ID') or request.query_params.get('company_id')
@@ -76,8 +79,8 @@ class CompanyGSTConfigAPIView(APIView):
     """
     def get_permissions(self):
         if self.request.method == 'GET':
-            return [IsAuthenticated(), CanViewGST()]
-        return [IsAuthenticated(), CanManageGSTCredentials()]
+            return [IsAuthenticated(), RequireGSTFeature(), CanViewGST()]
+        return [IsAuthenticated(), RequireGSTFeature(), CanManageGSTCredentials()]
 
     def get(self, request, company_id):
         import os
@@ -175,7 +178,7 @@ class CompanyGSTConfigTestConnectionAPIView(APIView):
     Developer/staff diagnostic operation: strictly restricted from ordinary production UI.
     Accessible only through authorized internal diagnostics or staff tooling.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireGSTFeature]
 
     def post(self, request, company_id):
         # Strict restriction: developer diagnostic operation not accessible to ordinary users
@@ -197,7 +200,7 @@ class EWayBillGenerateAPIView(APIView):
     POST /api/v1/gst/eway-bill/generate/
     Generates official Part-A and Part-B E-Way bill for a sales/purchase voucher.
     """
-    permission_classes = [IsAuthenticated, CanGenerateEWayBill]
+    permission_classes = [IsAuthenticated, CanGenerateEWayBill, RequireGSTFeature]
 
     def post(self, request):
         voucher_id = request.data.get('voucher_id')
@@ -231,7 +234,7 @@ class EWayBillUpdateVehicleAPIView(APIView):
     POST /api/v1/gst/eway-bill/update-vehicle/
     Updates Part-B vehicle details for an active E-Way bill.
     """
-    permission_classes = [IsAuthenticated, CanGenerateEWayBill]
+    permission_classes = [IsAuthenticated, CanGenerateEWayBill, RequireGSTFeature]
 
     def post(self, request):
         ewb_number = request.data.get('ewb_number')
@@ -257,7 +260,7 @@ class EWayBillCancelAPIView(APIView):
     POST /api/v1/gst/eway-bill/cancel/
     Cancels an active E-Way bill.
     """
-    permission_classes = [IsAuthenticated, CanCancelEWayBill]
+    permission_classes = [IsAuthenticated, CanCancelEWayBill, RequireGSTFeature]
 
     def post(self, request):
         ewb_number = request.data.get('ewb_number')
@@ -281,7 +284,7 @@ class EWayBillVoucherDetailAPIView(APIView):
     GET /api/v1/gst/eway-bill/voucher/<uuid:voucher_id>/
     Fetches all E-Way bills generated for a given voucher.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, voucher_id):
         ewbs = EWayBillRecord.objects.filter(
@@ -311,7 +314,7 @@ class GSTR1ExportAPIView(APIView):
     GET /api/v1/gst/reports/gstr1/<uuid:company_id>/
     Exports GSTR-1 payload JSON compliant with the official GST Offline Tool.
     """
-    permission_classes = [IsAuthenticated, CanPrepareGST]
+    permission_classes = [IsAuthenticated, CanPrepareGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -338,7 +341,7 @@ class GSTR3BSummaryAPIView(APIView):
     GET /api/v1/gst/reports/gstr3b/<uuid:company_id>/
     Computes Outward Tax Liability (Table 3.1) vs Eligible ITC (Table 4).
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -355,7 +358,7 @@ class GSTRPreFilingExceptionsAPIView(APIView):
     Pre-filing Health Check ("Triangulation"):
     Scans vouchers for the period and returns clean count vs exceptions needing correction.
     """
-    permission_classes = [IsAuthenticated, CanPrepareGST]
+    permission_classes = [IsAuthenticated, CanPrepareGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -371,7 +374,7 @@ class GSTR9AnnualSummaryAPIView(APIView):
     GET /api/v1/gst/reports/gstr9/<uuid:company_id>/
     Annual Return (GSTR-9) reconciliation summary across 4 quarters / 12 months.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -388,8 +391,8 @@ class GSTRMarkPeriodFiledAPIView(APIView):
     """
     def get_permissions(self):
         if self.request.method == 'GET':
-            return [IsAuthenticated(), CanViewGST()]
-        return [IsAuthenticated(), CanFileGST()]
+            return [IsAuthenticated(), RequireGSTFeature(), CanViewGST()]
+        return [IsAuthenticated(), RequireGSTFeature(), CanFileGST()]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -500,7 +503,7 @@ class GSTRDirectPortalPreflightAPIView(APIView):
     Validates company GSTIN, provider gateway availability, and active session status
     without exposing internal infrastructure, vendor names, or API credentials.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -514,7 +517,7 @@ class GSTRDirectPortalOTPRequestAPIView(APIView):
     POST /api/v1/gst/portal/request-otp/
     Requests taxpayer OTP from GST Portal / Sandbox for direct filing.
     """
-    permission_classes = [IsAuthenticated, CanFileGST]
+    permission_classes = [IsAuthenticated, CanFileGST, RequireGSTFeature]
 
     def post(self, request):
         company_id = request.data.get('company_id')
@@ -535,7 +538,7 @@ class GSTRDirectPortalVerifyOTPAPIView(APIView):
     POST /api/v1/gst/portal/verify-otp/
     Verifies 6-digit OTP and generates an active GST Portal session token.
     """
-    permission_classes = [IsAuthenticated, CanFileGST]
+    permission_classes = [IsAuthenticated, CanFileGST, RequireGSTFeature]
 
     def post(self, request):
         company_id = request.data.get('company_id')
@@ -563,7 +566,7 @@ class GSTRDirectPortalUploadGSTR1APIView(APIView):
     Directly uploads GSTR-1 returns to the GST Portal / Sandbox without manual JSON file download.
     Requires an active taxpayer session token.
     """
-    permission_classes = [IsAuthenticated, CanFileGST]
+    permission_classes = [IsAuthenticated, CanFileGST, RequireGSTFeature]
 
     def post(self, request):
         company_id = request.data.get('company_id')
@@ -600,7 +603,7 @@ class GSTRDirectPortalStatusAPIView(APIView):
     GET /api/v1/gst/portal/status/<uuid:company_id>/<str:ref_id>/
     Queries return processing status by Reference ID.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id, ref_id):
         company = get_company_or_404(request.user, company_id)
@@ -614,7 +617,7 @@ class GSTRDirectPortalDisconnectAPIView(APIView):
     POST /api/v1/gst/portal/disconnect/
     Revokes the active GST Portal session token and marks the taxpayer portal as disconnected.
     """
-    permission_classes = [IsAuthenticated, CanFileGST]
+    permission_classes = [IsAuthenticated, CanFileGST, RequireGSTFeature]
 
     def post(self, request):
         company_id = request.data.get('company_id')
@@ -632,7 +635,7 @@ class GSTRDirectPortalRefreshSessionAPIView(APIView):
     POST /api/v1/gst/portal/refresh/
     Refreshes the active GST Portal session token.
     """
-    permission_classes = [IsAuthenticated, CanFileGST]
+    permission_classes = [IsAuthenticated, CanFileGST, RequireGSTFeature]
 
     def post(self, request):
         company_id = request.data.get('company_id')
@@ -653,7 +656,7 @@ class GSTRDirectPortalITCBalanceAPIView(APIView):
     Retrieves the live Electronic Credit Ledger balance (carried-forward / previous claimable ITC)
     from the connected GST Portal for the active registration / company.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -721,8 +724,8 @@ class GSTRegistrationListCreateAPIView(APIView):
     """
     def get_permissions(self):
         if self.request.method == 'GET':
-            return [IsAuthenticated(), HasGSTPermission()]
-        return [IsAuthenticated(), CanManageGSTRegistration()]
+            return [IsAuthenticated(), RequireGSTFeature(), HasGSTPermission()]
+        return [IsAuthenticated(), RequireGSTFeature(), CanManageGSTRegistration()]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -774,8 +777,8 @@ class GSTRegistrationDetailAPIView(APIView):
     """
     def get_permissions(self):
         if self.request.method == 'GET':
-            return [IsAuthenticated(), HasGSTPermission()]
-        return [IsAuthenticated(), CanManageGSTRegistration()]
+            return [IsAuthenticated(), RequireGSTFeature(), HasGSTPermission()]
+        return [IsAuthenticated(), RequireGSTFeature(), CanManageGSTRegistration()]
 
     def get(self, request, company_id, pk):
         company = get_company_or_404(request.user, company_id)
@@ -838,7 +841,7 @@ class GSTRegistrationVerifyPreviewAPIView(APIView):
     POST /api/v1/gst/registrations/<uuid:company_id>/verify-preview/
     Pre-validates a GSTIN with Luhn check and Sandbox search for user review before registration creation.
     """
-    permission_classes = [IsAuthenticated, HasGSTPermission]
+    permission_classes = [IsAuthenticated, HasGSTPermission, RequireGSTFeature]
 
     def post(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -855,7 +858,7 @@ class GSTRegistrationVerifyAPIView(APIView):
     POST /api/v1/gst/registrations/<uuid:company_id>/<uuid:pk>/verify/
     Re-verifies an existing registration with Sandbox and updates verification status.
     """
-    permission_classes = [IsAuthenticated, HasGSTPermission]
+    permission_classes = [IsAuthenticated, HasGSTPermission, RequireGSTFeature]
 
     def post(self, request, company_id, pk):
         company = get_company_or_404(request.user, company_id)
@@ -878,7 +881,7 @@ class GSTRegistrationDeactivateAPIView(APIView):
     """
     POST /api/v1/gst/registrations/<uuid:company_id>/<uuid:pk>/deactivate/
     """
-    permission_classes = [IsAuthenticated, CanManageGSTRegistration]
+    permission_classes = [IsAuthenticated, CanManageGSTRegistration, RequireGSTFeature]
 
     def post(self, request, company_id, pk):
         company = get_company_or_404(request.user, company_id)
@@ -897,7 +900,7 @@ class GSTRegistrationReactivateAPIView(APIView):
     """
     POST /api/v1/gst/registrations/<uuid:company_id>/<uuid:pk>/reactivate/
     """
-    permission_classes = [IsAuthenticated, CanManageGSTRegistration]
+    permission_classes = [IsAuthenticated, CanManageGSTRegistration, RequireGSTFeature]
 
     def post(self, request, company_id, pk):
         company = get_company_or_404(request.user, company_id)
@@ -923,7 +926,7 @@ class UnifiedGSTINVerifyAPIView(APIView):
     Validates format locally and queries Sandbox GST API.
     Optionally compares with an existing party for pre-update diff preview.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireGSTFeature]
 
     def post(self, request):
         gstin = request.data.get('gstin', '')
@@ -964,7 +967,7 @@ class PartyEnrichmentApplyAPIView(APIView):
     INVARIANT: Never silently corrupts or overwrites party without explicit field selections.
     Strictly enforces role authorization and verified source data (no arbitrary browser payloads).
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireGSTFeature]
 
     def post(self, request):
         company_id = request.data.get('company_id')
@@ -1037,7 +1040,7 @@ class GSTOverviewAPIView(APIView):
     GET /api/v1/gst/overview/<uuid:company_id>/
     Aggregates filing status, registrations, recent e-invoices, e-way bills, and ITC metrics.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1083,7 +1086,7 @@ class GSTR1WorkspaceAPIView(APIView):
     GET /api/v1/gst/returns/gstr1/<uuid:company_id>/
     Prepares GSTR-1 outward supply data and official JSON schema.
     """
-    permission_classes = [IsAuthenticated, CanPrepareGST]
+    permission_classes = [IsAuthenticated, CanPrepareGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1107,7 +1110,7 @@ class GSTR1SubmitAPIView(APIView):
     POST /api/v1/gst/returns/gstr1/submit/<uuid:company_id>/
     Submits GSTR-1 to Sandbox / GST Portal after explicit user confirmation.
     """
-    permission_classes = [IsAuthenticated, CanFileGST]
+    permission_classes = [IsAuthenticated, CanFileGST, RequireGSTFeature]
 
     def post(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1168,7 +1171,7 @@ class GSTR3BWorkspaceAPIView(APIView):
     GET /api/v1/gst/returns/gstr3b/<uuid:company_id>/
     Computes GSTR-3B monthly summary (Table 3.1 outward liabilities, Table 4 eligible ITC, Net Payable).
     """
-    permission_classes = [IsAuthenticated, CanPrepareGST]
+    permission_classes = [IsAuthenticated, CanPrepareGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1188,7 +1191,7 @@ class GSTR2BReconciliationAPIView(APIView):
     GET /api/v1/gst/reconciliation/gstr2b/<uuid:company_id>/
     Returns 11-category reconciliation breakdown and individual record diffs.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1223,7 +1226,7 @@ class GSTR2BSyncFromSandboxAPIView(APIView):
     Supports single period, list of periods, or from_period / to_period range.
     Enforces tenant isolation, multi-GSTIN validation, and structured outcome contracts.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
 
     def post(self, request, company_id):
         try:
@@ -1337,7 +1340,7 @@ class GSTR2BReviewRecordAPIView(APIView):
     POST /api/v1/gst/reconciliation/gstr2b/review/<uuid:record_id>/
     Allows user to mark discrepancy as reviewed/resolved with notes.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
 
     def post(self, request, record_id):
         try:
@@ -1369,7 +1372,7 @@ class EInvoiceGenerateAPIView(APIView):
     POST /api/v1/gst/einvoice/generate/<uuid:voucher_id>/
     Generates IRN & Signed QR Code for an eligible sales voucher.
     """
-    permission_classes = [IsAuthenticated, CanGenerateEInvoice]
+    permission_classes = [IsAuthenticated, CanGenerateEInvoice, RequireGSTFeature]
 
     def post(self, request, voucher_id):
         try:
@@ -1396,7 +1399,7 @@ class EInvoiceCancelAPIView(APIView):
     POST /api/v1/gst/einvoice/cancel/<uuid:voucher_id>/
     Cancels an active IRN within the statutory 24-hour window.
     """
-    permission_classes = [IsAuthenticated, CanGenerateEInvoice]
+    permission_classes = [IsAuthenticated, CanGenerateEInvoice, RequireGSTFeature]
 
     def post(self, request, voucher_id):
         try:
@@ -1418,7 +1421,7 @@ class EInvoiceDetailAPIView(APIView):
     GET /api/v1/gst/einvoice/voucher/<uuid:voucher_id>/
     Returns active IRN and QR code for printing on invoice layout.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, voucher_id):
         try:
@@ -1439,7 +1442,7 @@ class EWayBillGenerateV2APIView(APIView):
     POST /api/v1/gst/ewaybill/generate/<uuid:voucher_id>/
     Generates E-Way Bill for a voucher via Sandbox.
     """
-    permission_classes = [IsAuthenticated, CanGenerateEWayBill]
+    permission_classes = [IsAuthenticated, CanGenerateEWayBill, RequireGSTFeature]
 
     def post(self, request, voucher_id):
         try:
@@ -1476,7 +1479,7 @@ class EWayBillVehicleUpdateAPIView(APIView):
     POST /api/v1/gst/ewaybill/update-vehicle/<uuid:ewaybill_id>/
     Updates Part-B Vehicle Details on an active E-Way Bill.
     """
-    permission_classes = [IsAuthenticated, CanGenerateEWayBill]
+    permission_classes = [IsAuthenticated, CanGenerateEWayBill, RequireGSTFeature]
 
     def post(self, request, ewaybill_id):
         try:
@@ -1503,7 +1506,7 @@ class EWayBillCancelV2APIView(APIView):
     POST /api/v1/gst/ewaybill/cancel/<uuid:ewaybill_id>/
     Cancels an active E-Way Bill within 24 hours.
     """
-    permission_classes = [IsAuthenticated, CanCancelEWayBill]
+    permission_classes = [IsAuthenticated, CanCancelEWayBill, RequireGSTFeature]
 
     def post(self, request, ewaybill_id):
         try:
@@ -1525,7 +1528,7 @@ class GSTAuditLogsAPIView(APIView):
     GET /api/v1/gst/audit-logs/<uuid:company_id>/
     Returns redacted audit log entries for all outbound GST Sandbox interactions.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1546,8 +1549,8 @@ class GSTWorkspacePeriodAPIView(APIView):
     """
     def get_permissions(self):
         if self.request.method == 'GET':
-            return [IsAuthenticated(), CanViewGST()]
-        return [IsAuthenticated(), CanPrepareGST()]
+            return [IsAuthenticated(), RequireGSTFeature(), CanViewGST()]
+        return [IsAuthenticated(), RequireGSTFeature(), CanPrepareGST()]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1611,8 +1614,8 @@ class GSTWorkspaceDraftAPIView(APIView):
     """
     def get_permissions(self):
         if self.request.method == 'GET':
-            return [IsAuthenticated(), CanViewGST()]
-        return [IsAuthenticated(), CanPrepareGST()]
+            return [IsAuthenticated(), RequireGSTFeature(), CanViewGST()]
+        return [IsAuthenticated(), RequireGSTFeature(), CanPrepareGST()]
 
     def post(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1677,7 +1680,7 @@ class GSTWorkspaceValidateAPIView(APIView):
     POST /api/v1/gst/workspace/<uuid:company_id>/validate/
     Executes centralized pre-filing validation checks against period vouchers.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def post(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1708,7 +1711,7 @@ class GSTWorkspaceSignOffAPIView(APIView):
     POST /api/v1/gst/workspace/<uuid:company_id>/sign-off/
     Marks return draft as REVIEWED following accountant/CA sign-off.
     """
-    permission_classes = [IsAuthenticated, CanPrepareGST]
+    permission_classes = [IsAuthenticated, CanPrepareGST, RequireGSTFeature]
 
     def post(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1744,7 +1747,7 @@ class GSTWorkspaceExportAPIView(APIView):
     POST /api/v1/gst/workspace/<uuid:company_id>/export/
     Exports official portal JSON payload or structured return data.
     """
-    permission_classes = [IsAuthenticated, CanPrepareGST]
+    permission_classes = [IsAuthenticated, CanPrepareGST, RequireGSTFeature]
 
     def post(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1773,7 +1776,7 @@ class GSTReconciliationUploadAPIView(APIView):
     POST /api/v1/gst/reconciliation/<uuid:company_id>/upload-2b/
     Securely uploads GSTR-2B JSON or Excel file with duplicate detection and automatic matching.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
 
     def post(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1865,7 +1868,7 @@ class GSTReconciliationSummaryAPIView(APIView):
     GET /api/v1/gst/reconciliation/<uuid:company_id>/summary/
     Returns 9-category match breakdown and financial metrics.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1889,7 +1892,7 @@ class GSTReconciliationRecordsAPIView(APIView):
     GET /api/v1/gst/reconciliation/<uuid:company_id>/records/
     Paginated list of GSTR-2B records with individual match status and diffs.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1916,7 +1919,7 @@ class GSTReconciliationManualMatchAPIView(APIView):
     POST /api/v1/gst/reconciliation/<uuid:company_id>/manual-match/
     Manually associates a GSTR-2B record with a purchase voucher with audit trail.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
 
     def post(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -1959,7 +1962,7 @@ class GSTReportingAllocationListAPIView(APIView):
     - event_type: OUTWARD_SUPPLY | INWARD_ITC | INWARD_RCM | CREDIT_NOTE | DEBIT_NOTE
     - is_active: true | false (default: true)
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, company_id):
         company = get_company_or_404(request.user, company_id)
@@ -2040,7 +2043,7 @@ class GSTReportingReallocateAPIView(APIView):
         "reason": "Accountant deferred reporting to March 2026"
     }
     """
-    permission_classes = [IsAuthenticated, CanPrepareGST]
+    permission_classes = [IsAuthenticated, CanPrepareGST, RequireGSTFeature]
 
     def post(self, request, company_id):
         company = get_company_or_404(request.user, company_id)

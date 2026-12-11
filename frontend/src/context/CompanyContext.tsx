@@ -150,8 +150,10 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
 
+      const requestedCompanyId = typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("company_id") : null;
       const savedId = typeof window !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
-      let selected = list.find((c) => c.id === savedId);
+      let selected = list.find((c) => c.id === requestedCompanyId) || list.find((c) => c.id === savedId);
 
       if (!selected) {
         selected = list[0];

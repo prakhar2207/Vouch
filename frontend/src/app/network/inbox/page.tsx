@@ -26,6 +26,7 @@ import {
   Key
 } from "lucide-react";
 import DashboardLayout from "@/components/DashboardLayout";
+import FeaturePaywallGate from "@/components/billing/FeaturePaywallGate";
 import { getAccessToken } from "@/utils/auth";
 import { API_BASE_URL } from "@/utils/api";
 import { useToast } from "@/context/ToastContext";
@@ -209,6 +210,11 @@ function B2BInboxContent() {
 
   return (
     <DashboardLayout>
+      <FeaturePaywallGate
+        featureKey="b2b_edi_network"
+        featureTitle="B2B EDI Network & Inbox"
+        description="Automated B2B invoice exchange, cryptographic handshakes, and supplier bill ingestion are available on paid plans or during your 7-day free trial."
+      >
       <div className="space-y-6 animate-in fade-in duration-300">
         
         {/* Page Header */}
@@ -700,6 +706,7 @@ function B2BInboxContent() {
         )}
 
       </div>
+      </FeaturePaywallGate>
     </DashboardLayout>
   );
 }

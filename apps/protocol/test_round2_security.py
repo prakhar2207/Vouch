@@ -127,6 +127,19 @@ class EdiHandshakeSecurityTests(TestCase):
         self.assertEqual(outsider.status_code, 403)
         self.assertEqual(EdiSession.objects.get(session_id=session_id).current_state, "CAPABILITY_EXCHANGE")
 
+    def test_unrelated_registered_device_cannot_reject_session(self):
+        session_id, created = self.create_session()
+        self.assertEqual(created.status_code, 201, created.data)
+        data = self.request_data(session_id, "REJECTED", self.device_c, self.private_c, "nonce_outsider_reject_001")
+        denied = self.client_c.post("/api/v1/protocol/handshake/", data, format="json")
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(EdiSession.objects.get(session_id=session_id).current_state, "DISCOVER")
+
+        participant_data = self.request_data(session_id, "REJECTED", self.device_b, self.private_b, "nonce_participant_reject_01")
+        accepted = self.client_b.post("/api/v1/protocol/handshake/", participant_data, format="json")
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertEqual(EdiSession.objects.get(session_id=session_id).current_state, "REJECTED")
+
     def test_membership_removal_and_expiry_block_later_transitions(self):
         session_id, created = self.create_session()
         self.assertEqual(created.status_code, 201)

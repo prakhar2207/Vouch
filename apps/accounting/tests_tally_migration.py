@@ -117,3 +117,103 @@ class TallyMigrationServiceTests(TestCase):
         cr_sum = sum(e.credit_amount for e in entries)
         self.assertEqual(dr_sum, cr_sum)
         self.assertEqual(dr_sum, Decimal('5900.00'))
+
+    def test_utf16_empty_vnum_custom_sales_and_stock_journal_import(self):
+        xml_text = """<ENVELOPE>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDATA>
+        <TALLYMESSAGE>
+          <GROUP NAME="Empty Branch Group"><PARENT>Branch / Divisions</PARENT></GROUP>
+        </TALLYMESSAGE>
+        <TALLYMESSAGE>
+          <LEDGER NAME="Ashok Tea">
+            <PARENT>Sundry Debtors</PARENT>
+            <ADDRESS.LIST><ADDRESS>Plot 12</ADDRESS><ADDRESS>Kanpur</ADDRESS></ADDRESS.LIST>
+          </LEDGER>
+        </TALLYMESSAGE>
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Sales-Malwan">
+            <VOUCHERNUMBER></VOUCHERNUMBER>
+            <DATE>20260401</DATE>
+            <PARTYLEDGERNAME>Ashok Tea</PARTYLEDGERNAME>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Ashok Tea</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-52782.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Sales Account</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>52782.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLINVENTORYENTRIES.LIST>
+              <STOCKITEMNAME>Aata-49 Kg.</STOCKITEMNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <RATE>26391.00/MT</RATE>
+              <ACTUALQTY> 2.000 MT</ACTUALQTY>
+              <BILLEDQTY> 2.000 MT</BILLEDQTY>
+              <AMOUNT>52782.00</AMOUNT>
+              <GSTHSNNAME>11010000</GSTHSNNAME>
+              <BATCHALLOCATIONS.LIST>
+                <GODOWNNAME>Malwan</GODOWNNAME>
+                <BATCHNAME>Primary Batch</BATCHNAME>
+              </BATCHALLOCATIONS.LIST>
+            </ALLINVENTORYENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Stock Journal">
+            <VOUCHERNUMBER>1</VOUCHERNUMBER>
+            <DATE>20260401</DATE>
+            <GSTREGISTRATION>&#4; Not Applicable</GSTREGISTRATION>
+            <INVENTORYENTRIESIN.LIST>
+              <STOCKITEMNAME>Aata-49 Kg.</STOCKITEMNAME>
+              <RATE>24000.00/MT</RATE>
+              <ACTUALQTY> 8.000 MT</ACTUALQTY>
+              <BILLEDQTY> 8.000 MT</BILLEDQTY>
+              <AMOUNT>-192000.00</AMOUNT>
+              <BATCHALLOCATIONS.LIST>
+                <GODOWNNAME>Jainpur</GODOWNNAME>
+              </BATCHALLOCATIONS.LIST>
+            </INVENTORYENTRIESIN.LIST>
+            <INVENTORYENTRIESOUT.LIST>
+              <STOCKITEMNAME>Genhu</STOCKITEMNAME>
+              <RATE>23400.00/MT</RATE>
+              <ACTUALQTY> 10.000 MT</ACTUALQTY>
+              <BILLEDQTY> 10.000 MT</BILLEDQTY>
+              <AMOUNT>234000.00</AMOUNT>
+              <BATCHALLOCATIONS.LIST>
+                <GODOWNNAME>Jainpur</GODOWNNAME>
+              </BATCHALLOCATIONS.LIST>
+            </INVENTORYENTRIESOUT.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>"""
+        utf16_bytes = b"\xff\xfe" + xml_text.encode("utf-16-le")
+        parsed = TallyMigrationService.parse_tally_xml(utf16_bytes)
+        self.assertEqual(len(parsed["groups"]), 1)
+        self.assertEqual(parsed["ledgers"][0]["address"], "Plot 12, Kanpur")
+        self.assertEqual(len(parsed["vouchers"]), 2)
+        self.assertEqual(parsed["vouchers"][0]["voucher_type"], "SALES")
+        self.assertEqual(parsed["vouchers"][1]["voucher_type"], "JOURNAL")
+        self.assertTrue(parsed["vouchers"][1]["is_stock_journal"])
+
+        res = TallyMigrationService.execute_migration(parsed, self.company, self.user)
+        self.assertTrue(res["success"])
+        rep = res["report"]["records_created"]
+        self.assertEqual(rep["vouchers"], 2)
+        self.assertEqual(rep["products"], 2)
+        self.assertEqual(rep["warehouses"], 2)
+        self.assertEqual(rep["voucher_items"], 3)
+        self.assertEqual(rep["inventory_entries"], 3)
+
+        aata = Product.objects.get(company=self.company, name="Aata-49 Kg.")
+        self.assertEqual(aata.stock_quantity, Decimal("6.00"))  # +8 IN - 2 OUT
+        self.assertEqual(aata.hsn_code, "11010000")
+        self.assertEqual(aata.unit, "MT")
+        genhu = Product.objects.get(company=self.company, name="Genhu")
+        self.assertEqual(genhu.stock_quantity, Decimal("-10.00"))

@@ -244,15 +244,18 @@ self.addEventListener("push", ((event: Event & { data?: { json: () => Record<str
     badge: "/icons/icon-192x192.png",
     data: {
       url: data.url || "/network/inbox",
+      company_id: data.company_id || "",
     },
   };
   event.waitUntil(self.registration.showNotification(title, options));
 }) as EventListener);
 
-self.addEventListener("notificationclick", ((event: Event & { notification: { close: () => void; data?: { url?: string } }; waitUntil: (f: Promise<unknown>) => void }) => {
+self.addEventListener("notificationclick", ((event: Event & { notification: { close: () => void; data?: { url?: string; company_id?: string } }; waitUntil: (f: Promise<unknown>) => void }) => {
   event.notification.close();
   const targetPath = event.notification.data?.url || "/network/inbox";
-  const urlToOpen = new URL(targetPath, self.location.origin).href;
+  const targetUrl = new URL(targetPath, self.location.origin);
+  if (event.notification.data?.company_id) targetUrl.searchParams.set("company_id", event.notification.data.company_id);
+  const urlToOpen = targetUrl.href;
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
       for (const windowClient of windowClients) {

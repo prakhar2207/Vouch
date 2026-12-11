@@ -11,6 +11,7 @@ from apps.companies.models import Company, UserCompany
 from apps.notifications.models import Notification, NotificationPushDelivery, PushSubscription
 from apps.notifications.services import NotificationService
 from apps.notifications.tasks import deliver_notification_push_task
+from django.db import IntegrityError, transaction
 
 
 def valid_vapid_pair():
@@ -33,6 +34,22 @@ class TenantNotificationReliabilityTests(TestCase):
         UserCompany.objects.create(user=self.user_b, company=self.company_b, role="OWNER")
         self.client_a = APIClient(); self.client_a.force_authenticate(self.user_a)
         self.client_b = APIClient(); self.client_b.force_authenticate(self.user_b)
+
+    def test_event_keys_require_company_and_are_tenant_scoped(self):
+        with self.assertRaises(ValueError):
+            NotificationService.send_notification(
+                user=self.user_a, title="test", message="test", event_key="global-event"
+            )
+        first = NotificationService.send_notification(
+            user=self.user_a, company=self.company_a, title="test", message="test", event_key="shared-key"
+        )
+        second = NotificationService.send_notification(
+            user=self.user_a, company=self.company_b, title="test", message="test", event_key="shared-key"
+        )
+        self.assertNotEqual(first.pk, second.pk)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Notification.objects.create(user=self.user_a, company=None, event_key="direct-null-key", title="x", message="x")
 
     @patch("apps.notifications.tasks.deliver_notification_push_task.delay")
     def test_persistent_event_is_company_scoped_and_deduplicated(self, enqueue):

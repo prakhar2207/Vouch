@@ -92,6 +92,15 @@ class AccountantTrustWorkflowTests(TestCase):
         )
         return v
 
+    def test_non_finance_member_cannot_mutate_health_finding(self):
+        employee = User.objects.create_user(email="employee@trustcorp.com", password="StrongPassword123!")
+        UserCompany.objects.create(user=employee, company=self.company, role="EMPLOYEE")
+        finding = AccountingFinding.objects.create(company=self.company, severity="WARNING", title="Test finding", description="Test", category="TRIAL_BALANCE")
+        client = APIClient()
+        client.force_authenticate(employee)
+        response = client.post(f"/api/v1/accounting/health/findings/{finding.pk}/reject/", {"reason": "dismiss"}, format="json", HTTP_X_COMPANY_ID=str(self.company.pk))
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
     def test_preview_and_execute_fix(self):
         vch = self._create_sample_voucher(self.party_a)
 

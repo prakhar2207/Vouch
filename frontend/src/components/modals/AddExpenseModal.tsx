@@ -5,6 +5,8 @@ import { API_BASE_URL } from "@/utils/api";
 import { getAccessToken } from "@/utils/auth";
 import { useToast } from "@/context/ToastContext";
 import { X, Receipt, Check, Sparkles } from "lucide-react";
+import { FieldError, getFieldBorderClass } from "@/components/ui/FieldError";
+import { FORM_MAX_LENGTHS, validateTextField } from "@/lib/validation/form-validators";
 
 interface AddExpenseModalProps {
   isOpen: boolean;
@@ -35,19 +37,23 @@ export default function AddExpenseModal({
 
   const [expenseName, setExpenseName] = useState("");
   const [expenseGroup, setExpenseGroup] = useState("Indirect Expenses");
+  const [nameError, setNameError] = useState<string | undefined>();
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!expenseName.trim()) {
-      toast.warning("Expense name is required.");
+    const err = validateTextField(expenseName, "Expense account name", { required: true, maxLength: FORM_MAX_LENGTHS.name });
+    if (err) {
+      setNameError(err);
+      toast.warning(err);
       return;
     }
     if (!companyId) {
       toast.error("Company information missing.");
       return;
     }
+    setNameError(undefined);
 
     setSaving(true);
     try {
@@ -86,6 +92,7 @@ export default function AddExpenseModal({
   const handleClose = () => {
     setExpenseName("");
     setExpenseGroup("Indirect Expenses");
+    setNameError(undefined);
     onClose();
   };
 
@@ -114,7 +121,7 @@ export default function AddExpenseModal({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="p-6 space-y-4">
           
           {/* Quick Presets */}
           <div>
@@ -148,11 +155,18 @@ export default function AddExpenseModal({
               type="text"
               required
               autoFocus
+              maxLength={FORM_MAX_LENGTHS.name}
               value={expenseName}
-              onChange={(e) => setExpenseName(e.target.value)}
+              onChange={(e) => {
+                setExpenseName(e.target.value);
+                if (nameError) setNameError(validateTextField(e.target.value, "Expense account name", { required: true, maxLength: FORM_MAX_LENGTHS.name }));
+              }}
+              onBlur={() => setNameError(validateTextField(expenseName, "Expense account name", { required: true, maxLength: FORM_MAX_LENGTHS.name }))}
+              aria-invalid={Boolean(nameError)}
               placeholder="e.g. Shop Rent, Freight Charges, Courier"
-              className="w-full bg-muted/50 border border-input text-foreground px-3.5 py-2.5 rounded-lg text-sm focus:ring-2 focus:ring-amber-500 outline-none transition-all"
+              className={`w-full bg-muted/50 border ${getFieldBorderClass(nameError)} text-foreground px-3.5 py-2.5 rounded-lg text-sm focus:ring-2 focus:ring-amber-500 outline-none transition-all`}
             />
+            <FieldError message={nameError} />
           </div>
 
           <div>

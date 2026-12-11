@@ -12,6 +12,16 @@ import ConfirmModal from '@/components/modals/ConfirmModal';
 import { useToast } from '@/context/ToastContext';
 import { Trash2 } from 'lucide-react';
 import GSTINVerifyDialog from '@/components/gst/GSTINVerifyDialog';
+import { FieldError, getFieldBorderClass } from '@/components/ui/FieldError';
+import { getStateByCode } from '@/utils/gstStates';
+import {
+  FORM_MAX_LENGTHS,
+  PartyFormErrors,
+  getFirstValidationError,
+  sanitizeGstinInput,
+  sanitizePhoneInput,
+  validatePartyForm,
+} from '@/lib/validation/form-validators';
 
 export default function EditPartyPage() {
   const router = useRouter();
@@ -25,6 +35,7 @@ export default function EditPartyPage() {
   const [saving, setSaving] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<PartyFormErrors>({});
   const [formData, setFormData] = useState({
     name: '',
     group: '',
@@ -100,20 +111,51 @@ export default function EditPartyPage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  const buildValidationInput = (overrideData = formData) => ({
+    name: overrideData.name,
+    nameLabel: 'Party name',
+    gstin: overrideData.gstin,
+    state_code: overrideData.state_code,
+    phone: overrideData.phone,
+    email: overrideData.email,
+    address: overrideData.address,
+    discount_percent: overrideData.discount_percent,
+    credit_limit: overrideData.credit_limit,
+    credit_period_days: overrideData.credit_period_days,
+    opening_balance: overrideData.opening_balance,
+    has_opening_balance: false,
+  });
+
+  const validateSingleField = (field: keyof PartyFormErrors, nextData = formData) => {
+    const allErrors = validatePartyForm(buildValidationInput(nextData));
+    setFieldErrors((prev) => ({
+      ...prev,
+      [field]: allErrors[field],
+      ...(field === 'state_code' ? { gstin: allErrors.gstin } : {}),
+    }));
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const validationErrors = validatePartyForm(buildValidationInput());
+    if (Object.keys(validationErrors).length > 0) {
+      setFieldErrors(validationErrors);
+      toast.error('Please fix form validation errors', getFirstValidationError(validationErrors) || 'Check highlighted fields.');
+      return;
+    }
+    setFieldErrors({});
     setSaving(true);
     try {
       const token = getAccessToken();
       const headers = { Authorization: `Bearer ${token}` };
 
       const payload: any = {
-        name: formData.name,
-        gstin: formData.gstin,
+        name: formData.name.trim(),
+        gstin: formData.gstin.trim().toUpperCase(),
         state_code: formData.state_code,
-        phone: formData.phone,
-        email: formData.email,
-        address: formData.address,
+        phone: formData.phone.trim(),
+        email: formData.email.trim(),
+        address: formData.address.trim(),
         discount_percent: formData.discount_percent ? parseFloat(formData.discount_percent) : 0,
         opening_balance: formData.opening_balance ? parseFloat(formData.opening_balance) : 0,
         opening_balance_type: formData.opening_balance_type,
@@ -209,7 +251,7 @@ export default function EditPartyPage() {
         </div>
 
         {/* Edit Form */}
-        <form id="edit-party-form" onSubmit={handleSave} className="bg-card border border-border/80 rounded-2xl p-5 sm:p-8 shadow-sm space-y-6">
+        <form id="edit-party-form" onSubmit={handleSave} noValidate className="bg-card border border-border/80 rounded-2xl p-5 sm:p-8 shadow-sm space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
 
             {/* Name */}
@@ -218,10 +260,18 @@ export default function EditPartyPage() {
               <input
                 required
                 type="text"
+                maxLength={FORM_MAX_LENGTHS.name}
                 value={formData.name}
-                onChange={e => setFormData({ ...formData, name: e.target.value })}
-                className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-semibold"
+                onChange={e => {
+                  const next = { ...formData, name: e.target.value };
+                  setFormData(next);
+                  if (fieldErrors.name) validateSingleField('name', next);
+                }}
+                onBlur={() => validateSingleField('name')}
+                aria-invalid={Boolean(fieldErrors.name)}
+                className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.name)} text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-semibold`}
               />
+              <FieldError message={fieldErrors.name} />
             </div>
 
             {/* GSTIN */}
@@ -246,34 +296,63 @@ export default function EditPartyPage() {
               </div>
               <input
                 type="text"
-                maxLength={15}
-                placeholder="e.g. 09ABCDEFG7988P4"
+                maxLength={FORM_MAX_LENGTHS.gstin}
+                placeholder="e.g. 27AADCB2230M1ZT"
                 value={formData.gstin}
-                onChange={e => setFormData({ ...formData, gstin: e.target.value.toUpperCase() })}
-                className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono uppercase placeholder:text-muted-foreground"
+                onChange={e => {
+                  const val = sanitizeGstinInput(e.target.value);
+                  const derivedState = val.length >= 2 && getStateByCode(val.slice(0, 2)) ? val.slice(0, 2) : '';
+                  const next = {
+                    ...formData,
+                    gstin: val,
+                    state_code: !formData.state_code && derivedState ? derivedState : formData.state_code,
+                  };
+                  setFormData(next);
+                  if (fieldErrors.gstin || val.length === 15 || val.length === 0) {
+                    validateSingleField('gstin', next);
+                  }
+                }}
+                onBlur={() => validateSingleField('gstin')}
+                aria-invalid={Boolean(fieldErrors.gstin)}
+                className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.gstin)} text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono uppercase placeholder:text-muted-foreground`}
               />
+              <FieldError message={fieldErrors.gstin} />
             </div>
 
             {/* State Code */}
             <div>
               <StateSelect
                 value={formData.state_code}
-                onChange={(code) => setFormData({ ...formData, state_code: code })}
+                onChange={(code) => {
+                  const next = { ...formData, state_code: code };
+                  setFormData(next);
+                  validateSingleField('state_code', next);
+                }}
                 label="State / Union Territory"
                 placeholder="Search state by name or code..."
               />
+              <FieldError message={fieldErrors.state_code} />
             </div>
 
             {/* Phone */}
             <div>
               <label className="block text-xs font-semibold text-foreground/80 uppercase tracking-wider mb-1.5">Phone Number</label>
               <input
-                type="text"
-                placeholder="+91 XXXXXXXXXX"
+                type="tel"
+                inputMode="tel"
+                maxLength={FORM_MAX_LENGTHS.phone}
+                placeholder="+91 9876543210"
                 value={formData.phone}
-                onChange={e => setFormData({ ...formData, phone: e.target.value })}
-                className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all placeholder:text-muted-foreground"
+                onChange={e => {
+                  const next = { ...formData, phone: sanitizePhoneInput(e.target.value) };
+                  setFormData(next);
+                  if (fieldErrors.phone) validateSingleField('phone', next);
+                }}
+                onBlur={() => validateSingleField('phone')}
+                aria-invalid={Boolean(fieldErrors.phone)}
+                className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.phone)} text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono placeholder:text-muted-foreground`}
               />
+              <FieldError message={fieldErrors.phone} />
             </div>
 
             {/* Email */}
@@ -281,11 +360,19 @@ export default function EditPartyPage() {
               <label className="block text-xs font-semibold text-foreground/80 uppercase tracking-wider mb-1.5">Email Address</label>
               <input
                 type="email"
+                maxLength={FORM_MAX_LENGTHS.email}
                 placeholder="party@example.com"
                 value={formData.email}
-                onChange={e => setFormData({ ...formData, email: e.target.value })}
-                className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all placeholder:text-muted-foreground"
+                onChange={e => {
+                  const next = { ...formData, email: e.target.value };
+                  setFormData(next);
+                  if (fieldErrors.email) validateSingleField('email', next);
+                }}
+                onBlur={() => validateSingleField('email')}
+                aria-invalid={Boolean(fieldErrors.email)}
+                className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.email)} text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all placeholder:text-muted-foreground`}
               />
+              <FieldError message={fieldErrors.email} />
             </div>
 
             {/* Default Party / Customer Discount */}
@@ -306,11 +393,18 @@ export default function EditPartyPage() {
                   step="0.01"
                   placeholder="e.g. 10.00"
                   value={formData.discount_percent}
-                  onChange={e => setFormData({ ...formData, discount_percent: e.target.value })}
-                  className="w-full bg-background border border-input text-foreground p-3 pr-10 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono font-semibold"
+                  onChange={e => {
+                    const next = { ...formData, discount_percent: e.target.value };
+                    setFormData(next);
+                    if (fieldErrors.discount_percent) validateSingleField('discount_percent', next);
+                  }}
+                  onBlur={() => validateSingleField('discount_percent')}
+                  aria-invalid={Boolean(fieldErrors.discount_percent)}
+                  className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.discount_percent)} text-foreground p-3 pr-10 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono font-semibold`}
                 />
                 <span className="absolute right-3.5 top-3 text-muted-foreground text-base font-bold">%</span>
               </div>
+              <FieldError message={fieldErrors.discount_percent} />
               <p className="text-xs text-muted-foreground">
                 This discount automatically populates on invoice line items whenever this customer is selected, and can still be edited or customized per order.
               </p>
@@ -348,10 +442,17 @@ export default function EditPartyPage() {
                       step="0.01"
                       placeholder="0.00"
                       value={formData.opening_balance}
-                      onChange={e => setFormData({ ...formData, opening_balance: e.target.value })}
-                      className="w-full bg-background border border-input text-foreground p-3 pl-8 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono font-bold text-base"
+                      onChange={e => {
+                        const next = { ...formData, opening_balance: e.target.value };
+                        setFormData(next);
+                        if (fieldErrors.opening_balance) validateSingleField('opening_balance', next);
+                      }}
+                      onBlur={() => validateSingleField('opening_balance')}
+                      aria-invalid={Boolean(fieldErrors.opening_balance)}
+                      className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.opening_balance)} text-foreground p-3 pl-8 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono font-bold text-base`}
                     />
                   </div>
+                  <FieldError message={fieldErrors.opening_balance} />
                 </div>
 
                 {/* Balance Type */}
@@ -401,12 +502,20 @@ export default function EditPartyPage() {
                   <input
                     type="number"
                     min="0"
+                    max="3650"
                     placeholder="e.g. 30"
                     value={formData.credit_period_days}
-                    onChange={e => setFormData({ ...formData, credit_period_days: e.target.value })}
-                    className="w-full bg-background border border-input text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono"
+                    onChange={e => {
+                      const next = { ...formData, credit_period_days: e.target.value };
+                      setFormData(next);
+                      if (fieldErrors.credit_period_days) validateSingleField('credit_period_days', next);
+                    }}
+                    onBlur={() => validateSingleField('credit_period_days')}
+                    aria-invalid={Boolean(fieldErrors.credit_period_days)}
+                    className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.credit_period_days)} text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono`}
                   />
                   <p className="text-[11px] text-muted-foreground mt-1">Payment terms in days for invoices</p>
+                  <FieldError message={fieldErrors.credit_period_days} />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-foreground/80 uppercase tracking-wider mb-1.5">
@@ -418,10 +527,17 @@ export default function EditPartyPage() {
                     step="0.01"
                     placeholder="e.g. 100000"
                     value={formData.credit_limit}
-                    onChange={e => setFormData({ ...formData, credit_limit: e.target.value })}
-                    className="w-full bg-background border border-input text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono"
+                    onChange={e => {
+                      const next = { ...formData, credit_limit: e.target.value };
+                      setFormData(next);
+                      if (fieldErrors.credit_limit) validateSingleField('credit_limit', next);
+                    }}
+                    onBlur={() => validateSingleField('credit_limit')}
+                    aria-invalid={Boolean(fieldErrors.credit_limit)}
+                    className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.credit_limit)} text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-mono`}
                   />
                   <p className="text-[11px] text-muted-foreground mt-1">Maximum allowed outstanding credit</p>
+                  <FieldError message={fieldErrors.credit_limit} />
                 </div>
               </div>
             </div>
@@ -431,10 +547,18 @@ export default function EditPartyPage() {
               <label className="block text-xs font-semibold text-foreground/80 uppercase tracking-wider mb-1.5">Billing Address</label>
               <textarea
                 rows={3}
+                maxLength={FORM_MAX_LENGTHS.address}
                 value={formData.address}
-                onChange={e => setFormData({ ...formData, address: e.target.value })}
-                className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all placeholder:text-muted-foreground resize-none"
+                onChange={e => {
+                  const next = { ...formData, address: e.target.value };
+                  setFormData(next);
+                  if (fieldErrors.address) validateSingleField('address', next);
+                }}
+                onBlur={() => validateSingleField('address')}
+                aria-invalid={Boolean(fieldErrors.address)}
+                className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.address)} text-foreground p-3 rounded-xl focus:bg-background focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all placeholder:text-muted-foreground resize-none`}
               />
+              <FieldError message={fieldErrors.address} />
             </div>
           </div>
 

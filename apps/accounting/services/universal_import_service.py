@@ -14,6 +14,7 @@ from apps.accounting.services.tally_migration_service import TallyMigrationServi
 from apps.accounting.services.upload_security import (
     MAX_IMPORT_FILE_SIZE,
     MAX_IMPORT_ROWS,
+    MAX_XML_IMPORT_FILE_SIZE,
     UploadValidationError,
     validate_csv_bytes,
     validate_upload_filename,
@@ -206,13 +207,19 @@ class UniversalImportService:
             return {"error": str(e)}
         if not file_content:
             return {"error": "Uploaded file is empty (0 bytes)."}
-        if len(file_content) > MAX_IMPORT_FILE_SIZE:
-            return {"error": "Import file exceeds the 15MB maximum size limit."}
-
         fname_lower = filename.lower()
+        max_bytes = MAX_XML_IMPORT_FILE_SIZE if fname_lower.endswith(".xml") else MAX_IMPORT_FILE_SIZE
+        if len(file_content) > max_bytes:
+            return {"error": f"Import file exceeds the {max_bytes // (1024 * 1024)}MB maximum size limit."}
 
         # 1. Tally XML Detection
-        if fname_lower.endswith(".xml") or file_content.startswith(b"<?xml") or b"<ENVELOPE>" in file_content or b"<TALLYMESSAGE" in file_content:
+        if (
+            fname_lower.endswith(".xml")
+            or file_content.startswith(b"<?xml")
+            or b"<ENVELOPE>" in file_content
+            or b"<TALLYMESSAGE" in file_content
+            or b"<\x00E\x00N\x00V\x00E\x00L\x00O\x00P\x00E\x00" in file_content
+        ):
             try:
                 parsed_tally = TallyMigrationService.parse_tally_xml(file_content)
                 return {

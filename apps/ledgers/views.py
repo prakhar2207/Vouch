@@ -14,6 +14,7 @@ from apps.accounting.services.effective_voucher_service import EffectiveVoucherS
 from apps.accounting.services.party_balance_service import PartyBalanceService
 from apps.accounts.permissions import IsCompanyMember, CanManageLedgers, get_authorized_company
 from apps.audit.services.audit_service import AuditService
+from apps.common.validators import validate_party_payload
 from apps.ledgers.services.opening_balance_service import OpeningBalanceService
 from apps.ledgers.services.party_merge_service import PartyMergeService
 
@@ -369,9 +370,14 @@ class LedgerListView(APIView):
                 return Response({"success": False, "error": "company_id is required."}, status=400)
             company = get_authorized_company(request, cid)
             data = request.data
-            
-            name = str(data.get('name') or '').strip()
-            gstin = str(data.get('gstin') or '').strip().upper()
+
+            cleaned, field_errors = validate_party_payload(data, partial=False)
+            if field_errors:
+                first_err = next(iter(field_errors.values()))
+                return Response({"success": False, "error": first_err, "errors": field_errors}, status=400)
+
+            name = cleaned['name']
+            gstin = cleaned['gstin']
             requested_type = str(data.get('ledger_type') or 'GENERAL').strip().upper()
             group_name = str(data.get('group_name') or '').strip()
             if not group_name:
@@ -380,9 +386,6 @@ class LedgerListView(APIView):
                 else:
                     group_name = 'Sundry Creditors'
             role_action = str(data.get('role_action') or '').strip().upper() # 'CREATE_SEPARATE', 'UPGRADE_TO_BOTH'
-            
-            if not name:
-                return Response({"success": False, "error": "Party/Ledger name is required."}, status=400)
 
             # Deduplication & Party Identity Logic
             existing = None
@@ -446,21 +449,21 @@ class LedgerListView(APIView):
                     if gstin and not existing.gstin:
                         existing.gstin = gstin
                         updated = True
-                    if data.get('state_code') and not existing.state_code:
-                        existing.state_code = str(data.get('state_code')).strip()
+                    if cleaned.get('state_code') and not existing.state_code:
+                        existing.state_code = cleaned['state_code']
                         updated = True
-                    if data.get('phone') and not existing.phone:
-                        existing.phone = str(data.get('phone')).strip()
+                    if cleaned.get('phone') and not existing.phone:
+                        existing.phone = cleaned['phone']
                         updated = True
-                    if data.get('address') and not existing.address:
-                        existing.address = str(data.get('address')).strip()
+                    if cleaned.get('email') and not existing.email:
+                        existing.email = cleaned['email']
+                        updated = True
+                    if cleaned.get('address') and not existing.address:
+                        existing.address = cleaned['address']
                         updated = True
                     if 'discount_percent' in data and data.get('discount_percent') is not None and str(data.get('discount_percent')).strip() != '':
-                        try:
-                            existing.discount_percent = Decimal(str(data.get('discount_percent')))
-                            updated = True
-                        except Exception:
-                            pass
+                        existing.discount_percent = cleaned['discount_percent']
+                        updated = True
                     if updated:
                         existing.save()
 
@@ -501,33 +504,10 @@ class LedgerListView(APIView):
                     nature=nature
                 )
 
-            discount_percent = Decimal('0.00')
-            if 'discount_percent' in data and data.get('discount_percent') is not None and str(data.get('discount_percent')).strip() != '':
-                try:
-                    discount_percent = Decimal(str(data.get('discount_percent')))
-                except Exception:
-                    pass
-
-            op_balance = Decimal('0.00')
-            if 'opening_balance' in data and data.get('opening_balance') is not None and str(data.get('opening_balance')).strip() != '':
-                try:
-                    op_balance = Decimal(str(data.get('opening_balance')))
-                except Exception:
-                    pass
-
-            credit_limit = None
-            if 'credit_limit' in data and data.get('credit_limit') is not None and str(data.get('credit_limit')).strip() != '':
-                try:
-                    credit_limit = Decimal(str(data.get('credit_limit')))
-                except Exception:
-                    pass
-
-            credit_period_days = 0
-            if 'credit_period_days' in data and data.get('credit_period_days') is not None and str(data.get('credit_period_days')).strip() != '':
-                try:
-                    credit_period_days = int(data.get('credit_period_days'))
-                except Exception:
-                    pass
+            discount_percent = cleaned['discount_percent']
+            op_balance = cleaned['opening_balance']
+            credit_limit = cleaned['credit_limit']
+            credit_period_days = cleaned['credit_period_days']
 
             # Opening date default to active FY start date
             opening_date = data.get('opening_date')
@@ -556,13 +536,14 @@ class LedgerListView(APIView):
                 name=name,
                 ledger_type=requested_type,
                 gstin=gstin,
-                state_code=data.get('state_code', ''),
-                phone=data.get('phone', ''),
-                email=data.get('email', ''),
-                address=data.get('address', ''),
-                bank_account_number=str(data.get('bank_account_number') or '').strip(),
-                bank_ifsc=str(data.get('bank_ifsc') or '').strip().upper(),
-                upi_id=str(data.get('upi_id') or '').strip(),
+                state_code=cleaned['state_code'],
+                phone=cleaned['phone'],
+                email=cleaned['email'],
+                address=cleaned['address'],
+                bank_account_number=cleaned['bank_account_number'],
+                bank_ifsc=cleaned['bank_ifsc'],
+                upi_id=cleaned['upi_id'],
+                pan=cleaned['pan'],
                 discount_percent=discount_percent,
                 credit_limit=credit_limit,
                 credit_period_days=credit_period_days,
@@ -700,15 +681,21 @@ class LedgerDetailView(APIView):
             ledger = Ledger.objects.get(id=ledger_id, company=company)
             data = request.data
 
-            if 'name' in data: ledger.name = str(data['name']).strip()
-            if 'gstin' in data: ledger.gstin = str(data['gstin']).strip().upper()
-            if 'state_code' in data: ledger.state_code = data['state_code']
-            if 'phone' in data: ledger.phone = data['phone']
-            if 'email' in data: ledger.email = data['email']
-            if 'address' in data: ledger.address = data['address']
-            if 'bank_account_number' in data: ledger.bank_account_number = str(data['bank_account_number']).strip()
-            if 'bank_ifsc' in data: ledger.bank_ifsc = str(data['bank_ifsc']).strip().upper()
-            if 'upi_id' in data: ledger.upi_id = str(data['upi_id']).strip()
+            cleaned, field_errors = validate_party_payload(data, partial=True)
+            if field_errors:
+                first_err = next(iter(field_errors.values()))
+                return Response({"success": False, "error": first_err, "errors": field_errors}, status=400)
+
+            if 'name' in data: ledger.name = cleaned['name']
+            if 'gstin' in data: ledger.gstin = cleaned['gstin']
+            if 'state_code' in data: ledger.state_code = cleaned['state_code']
+            if 'phone' in data: ledger.phone = cleaned['phone']
+            if 'email' in data: ledger.email = cleaned['email']
+            if 'address' in data: ledger.address = cleaned['address']
+            if 'pan' in data: ledger.pan = cleaned['pan']
+            if 'bank_account_number' in data: ledger.bank_account_number = cleaned['bank_account_number']
+            if 'bank_ifsc' in data: ledger.bank_ifsc = cleaned['bank_ifsc']
+            if 'upi_id' in data: ledger.upi_id = cleaned['upi_id']
             if 'ledger_type' in data: ledger.ledger_type = data['ledger_type']
             if 'is_active' in data: ledger.is_active = bool(data['is_active'])
             if 'is_archived' in data: ledger.is_archived = bool(data['is_archived'])
@@ -724,27 +711,19 @@ class LedgerDetailView(APIView):
                     company.upi_id = ledger.upi_id
                 company.save(update_fields=['bank_name', 'bank_account_number', 'bank_ifsc', 'upi_id'])
             
-            if 'credit_period_days' in data and data.get('credit_period_days') is not None and str(data.get('credit_period_days')).strip() != '':
-                try: ledger.credit_period_days = int(data['credit_period_days'])
-                except Exception: pass
+            if 'credit_period_days' in data:
+                ledger.credit_period_days = cleaned['credit_period_days']
 
             if 'credit_limit' in data:
-                if data.get('credit_limit') is not None and str(data.get('credit_limit')).strip() != '':
-                    try: ledger.credit_limit = Decimal(str(data['credit_limit']))
-                    except Exception: pass
-                else:
-                    ledger.credit_limit = None
+                ledger.credit_limit = cleaned['credit_limit']
 
             if 'group_id' in data and data['group_id']:
                 grp = LedgerGroup.objects.filter(company=company, id=data['group_id']).first()
                 if grp:
                     ledger.group = grp
 
-            if 'discount_percent' in data and data.get('discount_percent') is not None and str(data.get('discount_percent')).strip() != '':
-                try:
-                    ledger.discount_percent = Decimal(str(data['discount_percent']))
-                except Exception:
-                    pass
+            if 'discount_percent' in data:
+                ledger.discount_percent = cleaned['discount_percent']
 
             ledger.save()
 

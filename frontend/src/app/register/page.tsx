@@ -7,6 +7,18 @@ import { isCapacitorNative, setAuthenticatedSession } from "@/utils/auth";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import StateSelect from "@/components/StateSelect";
+import { getStateByCode } from "@/utils/gstStates";
+import {
+  FORM_MAX_LENGTHS,
+  sanitizeGstinInput,
+  sanitizePhoneInput,
+  validateEmail,
+  validateGSTIN,
+  validatePassword,
+  validatePhone,
+  validateStateCode,
+  validateTextField,
+} from "@/lib/validation/form-validators";
 import {
   UploadCloud,
   CheckCircle2,
@@ -126,15 +138,17 @@ export default function Register() {
     e.preventDefault();
     setError("");
 
-    if (!email.trim() || !password) {
-      setError("Please enter your email and password to continue.");
+    const emailErr = validateEmail(email, { required: true });
+    if (emailErr) {
+      setError(emailErr);
       return;
     }
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters long.");
+    const pwErr = validatePassword(password, { required: true, minLength: 8 });
+    if (pwErr) {
+      setError(pwErr);
       return;
     }
-    if (confirmPassword && password !== confirmPassword) {
+    if (!confirmPassword || password !== confirmPassword) {
       setError("Passwords do not match.");
       return;
     }
@@ -219,30 +233,36 @@ export default function Register() {
   // Step 3 Next Button: Validate Firm Details
   const handleFirmNext = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firmName.trim()) {
-      setError("Please enter your business or firm name.");
+    const firmErr = validateTextField(firmName, "Business / firm name", { required: true, maxLength: FORM_MAX_LENGTHS.name });
+    if (firmErr) {
+      setError(firmErr);
       return;
     }
     if (isGstRegistered) {
-      if (!gstin.trim()) {
-        setError("Please enter your 15-digit GSTIN.");
-        return;
-      }
-      if (gstin.trim().length !== 15) {
-        setError("GSTIN must be exactly 15 alphanumeric characters.");
+      const gstErr = validateGSTIN(gstin, { required: true, stateCode });
+      if (gstErr) {
+        setError(gstErr);
         return;
       }
     }
-    if (!phone.trim()) {
-      setError("Please enter your business contact phone number.");
+    const phoneErr = validatePhone(phone, { required: true });
+    if (phoneErr) {
+      setError(phoneErr);
       return;
     }
-    if (!address.trim()) {
-      setError("Please enter your business registered address.");
+    const compEmailErr = validateEmail(companyEmail);
+    if (compEmailErr) {
+      setError(compEmailErr);
       return;
     }
-    if (!stateCode.trim()) {
-      setError("Please select your state / jurisdiction.");
+    const stateErr = validateStateCode(stateCode, { required: true });
+    if (stateErr) {
+      setError(stateErr);
+      return;
+    }
+    const addrErr = validateTextField(address, "Registered business address", { required: true, maxLength: FORM_MAX_LENGTHS.address });
+    if (addrErr) {
+      setError(addrErr);
       return;
     }
     setError("");
@@ -270,6 +290,16 @@ export default function Register() {
   // Step 4 Final Submission: Complete Registration
   const handleCompleteRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
+    const propNameErr = validateTextField(proprietorName, "Proprietor / signatory name", { maxLength: FORM_MAX_LENGTHS.name });
+    if (propNameErr) {
+      setError(propNameErr);
+      return;
+    }
+    const propPhoneErr = validatePhone(proprietorPhone);
+    if (propPhoneErr) {
+      setError(propPhoneErr);
+      return;
+    }
     setLoading(true);
     setError("");
 
@@ -549,13 +579,13 @@ export default function Register() {
                 <label className="block text-xs font-semibold mb-1 text-foreground">GSTIN (15 Digits) *</label>
                 <input
                   type="text"
-                  maxLength={15}
+                  maxLength={FORM_MAX_LENGTHS.gstin}
                   className="w-full bg-muted/50 border border-input p-3 rounded-xl text-sm font-mono uppercase placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                   value={gstin}
                   onChange={(e) => {
-                    const val = e.target.value.toUpperCase();
+                    const val = sanitizeGstinInput(e.target.value);
                     setGstin(val);
-                    if (val.length >= 2 && !stateCode) {
+                    if (val.length >= 2 && !stateCode && getStateByCode(val.slice(0, 2))) {
                       setStateCode(val.slice(0, 2));
                     }
                   }}
@@ -569,11 +599,12 @@ export default function Register() {
               <label className="block text-xs font-semibold mb-1 text-foreground">Business Contact Phone *</label>
               <input
                 type="tel"
-                maxLength={10}
-                className="w-full bg-muted/50 border border-input p-3 rounded-xl text-sm placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                inputMode="tel"
+                maxLength={FORM_MAX_LENGTHS.phone}
+                className="w-full bg-muted/50 border border-input p-3 rounded-xl text-sm font-mono placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value.replace(/\D/g, ""))}
-                placeholder="9876543210"
+                onChange={(e) => setPhone(sanitizePhoneInput(e.target.value))}
+                placeholder="9876543210 or +91 9876543210"
                 required
               />
             </div>
@@ -635,10 +666,11 @@ export default function Register() {
               <label className="block text-xs font-semibold mb-1 text-foreground">Proprietor Personal Phone</label>
               <input
                 type="tel"
-                maxLength={10}
-                className="w-full bg-muted/50 border border-input p-3 rounded-xl text-sm placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                inputMode="tel"
+                maxLength={FORM_MAX_LENGTHS.phone}
+                className="w-full bg-muted/50 border border-input p-3 rounded-xl text-sm font-mono placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 value={proprietorPhone}
-                onChange={(e) => setProprietorPhone(e.target.value.replace(/\D/g, ""))}
+                onChange={(e) => setProprietorPhone(sanitizePhoneInput(e.target.value))}
                 placeholder="Optional personal mobile"
               />
             </div>

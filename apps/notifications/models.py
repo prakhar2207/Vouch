@@ -21,7 +21,7 @@ class Notification(models.Model):
     SEVERITY_CHOICES = (("info", "Info"), ("success", "Success"), ("warning", "Warning"), ("critical", "Critical"))
     DELIVERY_CHOICES = (("pending", "Pending"), ("sent", "Sent"), ("retry_pending", "Retry pending"), ("failed", "Failed"), ("skipped", "Skipped"))
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
-    company = models.ForeignKey(Company, null=True, blank=True, on_delete=models.SET_NULL, related_name='notifications')
+    company = models.ForeignKey(Company, null=True, blank=True, on_delete=models.CASCADE, related_name='notifications')
     event_type = models.CharField(max_length=80, default="GENERAL", db_index=True)
     event_key = models.CharField(max_length=255, blank=True, default="")
     severity = models.CharField(max_length=10, choices=SEVERITY_CHOICES, default="info", db_index=True)
@@ -44,7 +44,10 @@ class Notification(models.Model):
     
     class Meta:
         ordering = ['-created_at']
-        constraints = [models.UniqueConstraint(fields=["user", "company", "event_key"], condition=~models.Q(event_key=""), name="uniq_notification_user_company_event")]
+        constraints = [
+            models.UniqueConstraint(fields=["user", "company", "event_key"], condition=~models.Q(event_key=""), name="uniq_notification_user_company_event"),
+            models.CheckConstraint(check=models.Q(event_key="") | models.Q(company__isnull=False), name="notification_event_requires_company"),
+        ]
         indexes = [models.Index(fields=["user", "company", "is_read", "created_at"]), models.Index(fields=["push_status", "next_push_attempt_at"])]
 
 

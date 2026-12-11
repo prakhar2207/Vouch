@@ -5637,6 +5637,11 @@ function AnalyticsHubContent() {
                       {forecast.working_capital_cycle.cash_conversion_cycle_days}
                       <span className="text-xs font-normal text-muted-foreground ml-1">Days</span>
                     </div>
+                    {forecast.working_capital_cycle.cash_conversion_cycle_days < 0 && (
+                      <div className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                        Supplier-financed: cash collected {Math.abs(forecast.working_capital_cycle.cash_conversion_cycle_days)}d before supplier payout
+                      </div>
+                    )}
 
                     {forecast.working_capital_cycle.comparison ? (
                       <div className="space-y-1 pt-0.5">

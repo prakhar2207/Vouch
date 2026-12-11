@@ -21,6 +21,17 @@ import {
   ShieldCheck,
   AlertCircle
 } from "lucide-react";
+import {
+  FORM_MAX_LENGTHS,
+  getFirstValidationError,
+  sanitizeDigitsInput,
+  sanitizeIfscInput,
+  validateBankAccountNumber,
+  validateIFSC,
+  validateNumberRange,
+  validateTextField,
+  validateUPI,
+} from "@/lib/validation/form-validators";
 
 function NewPaymentContent() {
   const router = useRouter();
@@ -110,12 +121,16 @@ function NewPaymentContent() {
 
   const handleInitiate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!amount || parseFloat(amount) <= 0) {
-      toast.error("Invalid amount", "Payment amount must be greater than zero.");
-      return;
-    }
-    if (!recipientName.trim()) {
-      toast.error("Recipient required", "Please enter or select a recipient name.");
+    const errs: Record<string, string | undefined> = {
+      amount: validateNumberRange(amount, "Payment amount", { required: true, positiveOnly: true }),
+      recipientName: validateTextField(recipientName, "Recipient name", { required: true, maxLength: FORM_MAX_LENGTHS.name }),
+      recipientVpa: paymentMethod === "UPI" ? validateUPI(recipientVpa) : undefined,
+      recipientAccount: paymentMethod !== "UPI" ? validateBankAccountNumber(recipientAccount) : undefined,
+      recipientIfsc: paymentMethod !== "UPI" ? validateIFSC(recipientIfsc) : undefined,
+    };
+    const firstErr = getFirstValidationError(errs);
+    if (firstErr) {
+      toast.error("Please fix payment details", firstErr);
       return;
     }
 
@@ -127,12 +142,12 @@ function NewPaymentContent() {
           amount: parseFloat(amount),
           payment_method: paymentMethod,
           payer_party_id: payerPartyId || null,
-          recipient_name: recipientName,
-          recipient_vpa: recipientVpa || null,
-          recipient_account_number: recipientAccount || null,
-          recipient_ifsc: recipientIfsc || null,
+          recipient_name: recipientName.trim(),
+          recipient_vpa: recipientVpa.trim() || null,
+          recipient_account_number: recipientAccount.trim() || null,
+          recipient_ifsc: recipientIfsc.trim().toUpperCase() || null,
           invoice_id: selectedInvoiceId || null,
-          notes: notes,
+          notes: notes.trim(),
           idempotency_key: `IDEM-${Date.now()}`
         },
         { headers: { "X-Company-ID": companyId } }
@@ -342,6 +357,7 @@ function NewPaymentContent() {
                   </label>
                   <input
                     type="text"
+                    maxLength={FORM_MAX_LENGTHS.upiId}
                     value={recipientVpa}
                     onChange={(e) => setRecipientVpa(e.target.value)}
                     placeholder="e.g. merchant@icici or 9876543210@paytm"
@@ -356,8 +372,10 @@ function NewPaymentContent() {
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
+                      maxLength={FORM_MAX_LENGTHS.bankAccount}
                       value={recipientAccount}
-                      onChange={(e) => setRecipientAccount(e.target.value)}
+                      onChange={(e) => setRecipientAccount(sanitizeDigitsInput(e.target.value, FORM_MAX_LENGTHS.bankAccount))}
                       placeholder="Account number"
                       className="w-full bg-muted/20 border border-border/60 rounded-xl px-3 py-2 text-xs text-foreground font-mono focus:outline-none focus:ring-2 focus:ring-primary/40"
                     />
@@ -368,10 +386,11 @@ function NewPaymentContent() {
                     </label>
                     <input
                       type="text"
+                      maxLength={FORM_MAX_LENGTHS.ifsc}
                       value={recipientIfsc}
-                      onChange={(e) => setRecipientIfsc(e.target.value)}
+                      onChange={(e) => setRecipientIfsc(sanitizeIfscInput(e.target.value))}
                       placeholder="e.g. HDFC0001234"
-                      className="w-full bg-muted/20 border border-border/60 rounded-xl px-3 py-2 text-xs text-foreground font-mono focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      className="w-full bg-muted/20 border border-border/60 rounded-xl px-3 py-2 text-xs text-foreground font-mono uppercase focus:outline-none focus:ring-2 focus:ring-primary/40"
                     />
                   </div>
                 </div>

@@ -8,6 +8,14 @@ import { getAccessToken, isAuthenticated } from '@/utils/auth';
 import DashboardLayout from '@/components/DashboardLayout';
 import { useCompany } from '@/context/CompanyContext';
 import { useToast } from '@/context/ToastContext';
+import { FieldError, getFieldBorderClass } from '@/components/ui/FieldError';
+import {
+  FORM_MAX_LENGTHS,
+  getFirstValidationError,
+  sanitizeDigitsInput,
+  validateHSN,
+  validateTextField,
+} from '@/lib/validation/form-validators';
 
 export default function NewCategoryPage() {
   const router = useRouter();
@@ -25,6 +33,7 @@ export default function NewCategoryPage() {
     purchase_ledger_id: '',
   });
   const [ledgers, setLedgers] = useState<any[]>([]);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string | undefined>>({});
 
   useEffect(() => {
     if (!isAuthenticated()) { router.push('/login'); return; }
@@ -56,6 +65,17 @@ export default function NewCategoryPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const errs: Record<string, string | undefined> = {
+      name: validateTextField(formData.name, 'Category name', { required: true, maxLength: FORM_MAX_LENGTHS.name }),
+      hsn_code: validateHSN(formData.hsn_code),
+    };
+    const firstErr = getFirstValidationError(errs);
+    if (firstErr) {
+      setFieldErrors(errs);
+      toast.error('Please fix form validation errors', firstErr);
+      return;
+    }
+    setFieldErrors({});
     setSaving(true);
     try {
       const targetCid = companyId || activeCompanyId || (typeof window !== 'undefined' ? localStorage.getItem('vouch_active_company_id') : null);
@@ -101,7 +121,7 @@ export default function NewCategoryPage() {
           </div>
         </div>
 
-        <form onSubmit={handleSave} className="bg-card border border-border rounded-xl shadow-sm p-6 space-y-6">
+        <form onSubmit={handleSave} noValidate className="bg-card border border-border rounded-xl shadow-sm p-6 space-y-6">
           
           {/* Category Name */}
           <div>
@@ -109,11 +129,19 @@ export default function NewCategoryPage() {
             <input
               required
               type="text"
+              maxLength={FORM_MAX_LENGTHS.name}
               placeholder="e.g. V-Belt, Bearings, Mobile Phones"
               value={formData.name}
-              onChange={e => setFormData({ ...formData, name: e.target.value })}
-              className="w-full bg-muted/50 border border-input text-foreground p-3 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all text-lg"
+              onChange={e => {
+                const next = { ...formData, name: e.target.value };
+                setFormData(next);
+                if (fieldErrors.name) setFieldErrors((p) => ({ ...p, name: validateTextField(e.target.value, 'Category name', { required: true, maxLength: FORM_MAX_LENGTHS.name }) }));
+              }}
+              onBlur={() => setFieldErrors((p) => ({ ...p, name: validateTextField(formData.name, 'Category name', { required: true, maxLength: FORM_MAX_LENGTHS.name }) }))}
+              aria-invalid={Boolean(fieldErrors.name)}
+              className={`w-full bg-muted/50 border ${getFieldBorderClass(fieldErrors.name)} text-foreground p-3 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all text-lg`}
             />
+            <FieldError message={fieldErrors.name} />
           </div>
 
           {/* Row 2: HSN and unified GST Rate (with explicit breakdown) */}
@@ -122,12 +150,21 @@ export default function NewCategoryPage() {
               <label className="block text-sm font-medium text-muted-foreground mb-1.5">HSN Code</label>
               <input
                 type="text"
+                inputMode="numeric"
+                maxLength={FORM_MAX_LENGTHS.hsn}
                 placeholder="e.g. 8471"
                 value={formData.hsn_code}
-                onChange={e => setFormData({ ...formData, hsn_code: e.target.value })}
-                className="w-full bg-muted/50 border border-input text-foreground p-3 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+                onChange={e => {
+                  const clean = sanitizeDigitsInput(e.target.value, FORM_MAX_LENGTHS.hsn);
+                  setFormData({ ...formData, hsn_code: clean });
+                  if (fieldErrors.hsn_code) setFieldErrors((p) => ({ ...p, hsn_code: validateHSN(clean) }));
+                }}
+                onBlur={() => setFieldErrors((p) => ({ ...p, hsn_code: validateHSN(formData.hsn_code) }))}
+                aria-invalid={Boolean(fieldErrors.hsn_code)}
+                className={`w-full bg-muted/50 border ${getFieldBorderClass(fieldErrors.hsn_code)} text-foreground p-3 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all font-mono`}
               />
-              <p className="text-xs text-muted-foreground mt-1">Harmonized System of Nomenclature code</p>
+              <p className="text-xs text-muted-foreground mt-1">Harmonized System of Nomenclature code (4–8 digits)</p>
+              <FieldError message={fieldErrors.hsn_code} />
             </div>
             <div>
               <label className="block text-sm font-medium text-muted-foreground mb-1.5">Total GST Rate (%)</label>

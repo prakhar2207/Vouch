@@ -26,6 +26,20 @@ import {
   ArrowUp,
   ArrowDown
 } from 'lucide-react';
+import { FieldError, getFieldBorderClass } from '@/components/ui/FieldError';
+import { getStateByCode } from '@/utils/gstStates';
+import {
+  FORM_MAX_LENGTHS,
+  getFirstValidationError,
+  sanitizeDigitsInput,
+  sanitizeGstinInput,
+  sanitizePhoneInput,
+  validateEmail,
+  validateGSTIN,
+  validatePhone,
+  validateStateCode,
+  validateTextField,
+} from '@/lib/validation/form-validators';
 
 interface LineItem {
   id: string;
@@ -76,6 +90,7 @@ function NewProformaQuotationForm() {
   const [buyerPhone, setBuyerPhone] = useState('');
   const [buyerEmail, setBuyerEmail] = useState('');
   const [showAdHocBuyer, setShowAdHocBuyer] = useState(false);
+  const [buyerErrors, setBuyerErrors] = useState<Record<string, string | undefined>>({});
 
   // Inventory products for autocomplete
   const [products, setProducts] = useState<any[]>([]);
@@ -472,16 +487,43 @@ function NewProformaQuotationForm() {
 
   // Save Document
   const handleSave = async (convertImmediately = false) => {
-    // Basic validation
-    if (!buyerName.trim() && !selectedPartyId) {
-      toast.error('Customer Required', 'Please select an existing customer or enter walk-in buyer details.');
+    const errs: Record<string, string | undefined> = {
+      buyerName: !selectedPartyId
+        ? validateTextField(buyerName, 'Customer / Business name', { required: true, maxLength: FORM_MAX_LENGTHS.name })
+        : undefined,
+      buyerGstin: validateGSTIN(buyerGstin, { stateCode: buyerStateCode }),
+      buyerStateCode: validateStateCode(buyerStateCode),
+      buyerPhone: validatePhone(buyerPhone),
+      buyerEmail: validateEmail(buyerEmail),
+    };
+    const firstBuyerErr = getFirstValidationError(errs);
+    if (firstBuyerErr) {
+      setBuyerErrors(errs);
+      toast.error('Please fix customer details', firstBuyerErr);
       return;
     }
+    setBuyerErrors({});
 
     const validItems = items.filter((it) => it.item_name.trim());
     if (validItems.length === 0) {
       toast.error('Items Required', 'Please enter at least one item with a valid description.');
       return;
+    }
+    for (let i = 0; i < validItems.length; i += 1) {
+      const it = validItems[i];
+      if (!Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0) {
+        toast.error('Invalid Item Quantity', `Item "${it.item_name.trim()}": quantity must be greater than zero.`);
+        return;
+      }
+      if (!Number.isFinite(Number(it.rate)) || Number(it.rate) < 0) {
+        toast.error('Invalid Item Rate', `Item "${it.item_name.trim()}": rate cannot be negative.`);
+        return;
+      }
+      const disc = Number(it.discount_percent || 0);
+      if (!Number.isFinite(disc) || disc < 0 || disc > 100) {
+        toast.error('Invalid Discount', `Item "${it.item_name.trim()}": discount % must be between 0 and 100.`);
+        return;
+      }
     }
 
     setSaving(true);
@@ -675,23 +717,47 @@ function NewProformaQuotationForm() {
                     <input
                       type="text"
                       value={buyerGstin}
-                      onChange={(e) => setBuyerGstin(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        const val = sanitizeGstinInput(e.target.value);
+                        setBuyerGstin(val);
+                        if (val.length >= 2 && !buyerStateCode && getStateByCode(val.slice(0, 2))) {
+                          setBuyerStateCode(val.slice(0, 2));
+                        }
+                        if (buyerErrors.buyerGstin) setBuyerErrors((p) => ({ ...p, buyerGstin: validateGSTIN(val, { stateCode: buyerStateCode }) }));
+                      }}
+                      onBlur={() => setBuyerErrors((p) => ({ ...p, buyerGstin: validateGSTIN(buyerGstin, { stateCode: buyerStateCode }) }))}
                       placeholder="e.g. 09ABCDE1234F1Z5"
-                      maxLength={15}
-                      className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs font-mono uppercase text-foreground focus:outline-hidden"
+                      maxLength={FORM_MAX_LENGTHS.gstin}
+                      aria-invalid={Boolean(buyerErrors.buyerGstin)}
+                      className={`w-full px-3 py-2 bg-background border ${getFieldBorderClass(buyerErrors.buyerGstin)} rounded-xl text-xs font-mono uppercase text-foreground focus:outline-hidden`}
                     />
+                    <FieldError message={buyerErrors.buyerGstin} />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium text-muted-foreground mb-1">State Code / Place of Supply</label>
                     <input
                       type="text"
+                      inputMode="numeric"
                       value={buyerStateCode}
-                      onChange={(e) => setBuyerStateCode(e.target.value)}
+                      onChange={(e) => {
+                        const v = sanitizeDigitsInput(e.target.value, 2);
+                        setBuyerStateCode(v);
+                        if (buyerErrors.buyerStateCode || buyerErrors.buyerGstin) {
+                          setBuyerErrors((p) => ({
+                            ...p,
+                            buyerStateCode: validateStateCode(v),
+                            buyerGstin: validateGSTIN(buyerGstin, { stateCode: v }),
+                          }));
+                        }
+                      }}
+                      onBlur={() => setBuyerErrors((p) => ({ ...p, buyerStateCode: validateStateCode(buyerStateCode), buyerGstin: validateGSTIN(buyerGstin, { stateCode: buyerStateCode }) }))}
                       placeholder="e.g. 09 (UP), 07 (Delhi)"
                       maxLength={2}
-                      className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs font-mono text-foreground focus:outline-hidden"
+                      aria-invalid={Boolean(buyerErrors.buyerStateCode)}
+                      className={`w-full px-3 py-2 bg-background border ${getFieldBorderClass(buyerErrors.buyerStateCode)} rounded-xl text-xs font-mono text-foreground focus:outline-hidden`}
                     />
+                    <FieldError message={buyerErrors.buyerStateCode} />
                   </div>
 
                   <div className="sm:col-span-2">
@@ -716,22 +782,38 @@ function NewProformaQuotationForm() {
                     </label>
                     <input
                       type="text"
+                      maxLength={FORM_MAX_LENGTHS.name}
                       value={buyerName}
-                      onChange={(e) => setBuyerName(e.target.value)}
+                      onChange={(e) => {
+                        setBuyerName(e.target.value);
+                        if (buyerErrors.buyerName) setBuyerErrors((p) => ({ ...p, buyerName: validateTextField(e.target.value, 'Customer / Business name', { required: true, maxLength: FORM_MAX_LENGTHS.name }) }));
+                      }}
+                      onBlur={() => setBuyerErrors((p) => ({ ...p, buyerName: validateTextField(buyerName, 'Customer / Business name', { required: true, maxLength: FORM_MAX_LENGTHS.name }) }))}
                       placeholder="Enter customer name..."
-                      className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs text-foreground focus:outline-hidden"
+                      aria-invalid={Boolean(buyerErrors.buyerName)}
+                      className={`w-full px-3 py-2 bg-background border ${getFieldBorderClass(buyerErrors.buyerName)} rounded-xl text-xs text-foreground focus:outline-hidden`}
                     />
+                    <FieldError message={buyerErrors.buyerName} />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium text-muted-foreground mb-1">Phone Number</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="tel"
+                      maxLength={FORM_MAX_LENGTHS.phone}
                       value={buyerPhone}
-                      onChange={(e) => setBuyerPhone(e.target.value)}
+                      onChange={(e) => {
+                        const v = sanitizePhoneInput(e.target.value);
+                        setBuyerPhone(v);
+                        if (buyerErrors.buyerPhone) setBuyerErrors((p) => ({ ...p, buyerPhone: validatePhone(v) }));
+                      }}
+                      onBlur={() => setBuyerErrors((p) => ({ ...p, buyerPhone: validatePhone(buyerPhone) }))}
                       placeholder="Mobile / Phone number..."
-                      className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs text-foreground focus:outline-hidden"
+                      aria-invalid={Boolean(buyerErrors.buyerPhone)}
+                      className={`w-full px-3 py-2 bg-background border ${getFieldBorderClass(buyerErrors.buyerPhone)} rounded-xl text-xs font-mono text-foreground focus:outline-hidden`}
                     />
+                    <FieldError message={buyerErrors.buyerPhone} />
                   </div>
 
                   <div>
@@ -739,23 +821,47 @@ function NewProformaQuotationForm() {
                     <input
                       type="text"
                       value={buyerGstin}
-                      onChange={(e) => setBuyerGstin(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        const val = sanitizeGstinInput(e.target.value);
+                        setBuyerGstin(val);
+                        if (val.length >= 2 && !buyerStateCode && getStateByCode(val.slice(0, 2))) {
+                          setBuyerStateCode(val.slice(0, 2));
+                        }
+                        if (buyerErrors.buyerGstin) setBuyerErrors((p) => ({ ...p, buyerGstin: validateGSTIN(val, { stateCode: buyerStateCode }) }));
+                      }}
+                      onBlur={() => setBuyerErrors((p) => ({ ...p, buyerGstin: validateGSTIN(buyerGstin, { stateCode: buyerStateCode }) }))}
                       placeholder="15-digit GSTIN..."
-                      maxLength={15}
-                      className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs font-mono uppercase text-foreground focus:outline-hidden"
+                      maxLength={FORM_MAX_LENGTHS.gstin}
+                      aria-invalid={Boolean(buyerErrors.buyerGstin)}
+                      className={`w-full px-3 py-2 bg-background border ${getFieldBorderClass(buyerErrors.buyerGstin)} rounded-xl text-xs font-mono uppercase text-foreground focus:outline-hidden`}
                     />
+                    <FieldError message={buyerErrors.buyerGstin} />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium text-muted-foreground mb-1">State Code</label>
                     <input
                       type="text"
+                      inputMode="numeric"
                       value={buyerStateCode}
-                      onChange={(e) => setBuyerStateCode(e.target.value)}
+                      onChange={(e) => {
+                        const v = sanitizeDigitsInput(e.target.value, 2);
+                        setBuyerStateCode(v);
+                        if (buyerErrors.buyerStateCode || buyerErrors.buyerGstin) {
+                          setBuyerErrors((p) => ({
+                            ...p,
+                            buyerStateCode: validateStateCode(v),
+                            buyerGstin: validateGSTIN(buyerGstin, { stateCode: v }),
+                          }));
+                        }
+                      }}
+                      onBlur={() => setBuyerErrors((p) => ({ ...p, buyerStateCode: validateStateCode(buyerStateCode), buyerGstin: validateGSTIN(buyerGstin, { stateCode: buyerStateCode }) }))}
                       placeholder="e.g. 09"
                       maxLength={2}
-                      className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs font-mono text-foreground focus:outline-hidden"
+                      aria-invalid={Boolean(buyerErrors.buyerStateCode)}
+                      className={`w-full px-3 py-2 bg-background border ${getFieldBorderClass(buyerErrors.buyerStateCode)} rounded-xl text-xs font-mono text-foreground focus:outline-hidden`}
                     />
+                    <FieldError message={buyerErrors.buyerStateCode} />
                   </div>
 
                   <div className="sm:col-span-2">

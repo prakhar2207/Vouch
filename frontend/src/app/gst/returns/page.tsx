@@ -6,6 +6,7 @@ import { api, API_BASE_URL } from "@/utils/api";
 import { useCompany } from "@/context/CompanyContext";
 import { useFinancialYear } from "@/context/FinancialYearContext";
 import DashboardLayout from "@/components/DashboardLayout";
+import FeaturePaywallGate from "@/components/billing/FeaturePaywallGate";
 import { 
   FileCheck, 
   AlertTriangle, 
@@ -418,6 +419,11 @@ export default function GSTReturnCenterPage() {
 
   return (
     <DashboardLayout>
+      <FeaturePaywallGate
+        featureKey="gst_compliance"
+        featureTitle="GST Returns & Filing Workspace"
+        description="GSTR-1, GSTR-3B, GSTR-9 preparation, JSON exports, and direct GST portal filing are available on paid plans or during your 7-day free trial."
+      >
       <div className="space-y-6 max-w-7xl mx-auto pb-12">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-4">
@@ -1676,6 +1682,7 @@ export default function GSTReturnCenterPage() {
           </div>
         )}
       </div>
+      </FeaturePaywallGate>
     </DashboardLayout>
   );
 }

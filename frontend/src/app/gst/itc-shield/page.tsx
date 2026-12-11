@@ -7,6 +7,7 @@ import { isAuthenticated } from "@/utils/auth";
 import { api } from "@/utils/api";
 import { useCompany } from "@/context/CompanyContext";
 import DashboardLayout from "@/components/DashboardLayout";
+import FeaturePaywallGate from "@/components/billing/FeaturePaywallGate";
 import PortalCreditLedgerCard from "@/components/gst/PortalCreditLedgerCard";
 import {
   ShieldAlert,
@@ -501,6 +502,11 @@ export default function VendorITCRiskShieldPage() {
 
   return (
     <DashboardLayout>
+      <FeaturePaywallGate
+        featureKey="gst_compliance"
+        featureTitle="GSTR-2B & ITC Risk Shield"
+        description="Automated GSTR-2B portal sync, supplier ITC risk scoring, and smart payment holds are available on paid plans or during your 7-day free trial."
+      >
       <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
         
         {/* SECTION 1: HEADER & ACTION BAR */}
@@ -1934,6 +1940,7 @@ export default function VendorITCRiskShieldPage() {
         )}
 
       </div>
+      </FeaturePaywallGate>
     </DashboardLayout>
   );
 }

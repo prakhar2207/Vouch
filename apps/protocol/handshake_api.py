@@ -153,7 +153,8 @@ class ProtocolHandshakeAPIView(APIView):
                 if session.initiator_device.status != "ACTIVE" or session.responder_device.status != "ACTIVE":
                     return Response({"error": "A participant device is no longer active", "status": "DEVICE_REVOKED"}, status=403)
                 side = "initiator" if actor.pk == session.initiator_device_id else "responder" if actor.pk == session.responder_device_id else None
-                if _ALLOWED_ACTORS.get(target.name) not in (side, "either"):
+                allowed_side = _ALLOWED_ACTORS.get(target.name)
+                if (allowed_side == "either" and side is None) or (allowed_side not in (side, "either")):
                     return Response({"error": "Device is not authorized for this transition", "status": "ACCESS_DENIED"}, status=403)
                 if not request.user.companies.filter(company_id=actor.company_id, company__is_active=True, role__in=["OWNER", "ADMIN", "CA", "EMPLOYEE"]).exists():
                     return Response({"error": "Current company membership is required", "status": "ACCESS_DENIED"}, status=403)

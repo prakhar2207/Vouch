@@ -5,6 +5,18 @@ import { API_BASE_URL } from "@/utils/api";
 import { getAccessToken } from "@/utils/auth";
 import { useToast } from "@/context/ToastContext";
 import { X, Landmark, Check } from "lucide-react";
+import { FieldError, getFieldBorderClass } from "@/components/ui/FieldError";
+import {
+  FORM_MAX_LENGTHS,
+  getFirstValidationError,
+  sanitizeDigitsInput,
+  sanitizeIfscInput,
+  validateBankAccountNumber,
+  validateIFSC,
+  validateNumberRange,
+  validateTextField,
+  validateUPI,
+} from "@/lib/validation/form-validators";
 
 interface AddBankModalProps {
   isOpen: boolean;
@@ -28,19 +40,32 @@ export default function AddBankModal({
   const [upiId, setUpiId] = useState("");
   const [openingBalance, setOpeningBalance] = useState("");
   const [setAsDefault, setSetAsDefault] = useState(true);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string | undefined>>({});
 
   if (!isOpen) return null;
 
+  const validateBankForm = () => ({
+    bankName: validateTextField(bankName, "Bank / Account name", { required: true, maxLength: FORM_MAX_LENGTHS.name }),
+    accountNumber: validateBankAccountNumber(accountNumber),
+    ifscCode: validateIFSC(ifscCode),
+    upiId: validateUPI(upiId),
+    openingBalance: validateNumberRange(openingBalance, "Opening balance", { min: 0 }),
+  });
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bankName.trim()) {
-      toast.warning("Bank account name is required.");
+    const errs = validateBankForm();
+    const firstErr = getFirstValidationError(errs);
+    if (firstErr) {
+      setFieldErrors(errs);
+      toast.warning("Invalid bank details", firstErr);
       return;
     }
     if (!companyId) {
       toast.error("Company information missing.");
       return;
     }
+    setFieldErrors({});
 
     setSaving(true);
     try {
@@ -89,6 +114,7 @@ export default function AddBankModal({
     setUpiId("");
     setOpeningBalance("");
     setSetAsDefault(true);
+    setFieldErrors({});
     onClose();
   };
 
@@ -117,7 +143,7 @@ export default function AddBankModal({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="p-6 space-y-4">
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
               Bank / Account Name *
@@ -126,11 +152,19 @@ export default function AddBankModal({
               type="text"
               required
               autoFocus
+              maxLength={FORM_MAX_LENGTHS.name}
               value={bankName}
-              onChange={(e) => setBankName(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setBankName(v);
+                if (fieldErrors.bankName) setFieldErrors((p) => ({ ...p, bankName: validateTextField(v, "Bank / Account name", { required: true, maxLength: FORM_MAX_LENGTHS.name }) }));
+              }}
+              onBlur={() => setFieldErrors((p) => ({ ...p, bankName: validateTextField(bankName, "Bank / Account name", { required: true, maxLength: FORM_MAX_LENGTHS.name }) }))}
+              aria-invalid={Boolean(fieldErrors.bankName)}
               placeholder="e.g. HDFC Bank Current A/c, State Bank of India"
-              className="w-full bg-muted/50 border border-input text-foreground px-3.5 py-2.5 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+              className={`w-full bg-muted/50 border ${getFieldBorderClass(fieldErrors.bankName)} text-foreground px-3.5 py-2.5 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-all`}
             />
+            <FieldError message={fieldErrors.bankName} />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -140,11 +174,20 @@ export default function AddBankModal({
               </label>
               <input
                 type="text"
+                inputMode="numeric"
+                maxLength={FORM_MAX_LENGTHS.bankAccount}
                 value={accountNumber}
-                onChange={(e) => setAccountNumber(e.target.value)}
+                onChange={(e) => {
+                  const v = sanitizeDigitsInput(e.target.value, FORM_MAX_LENGTHS.bankAccount);
+                  setAccountNumber(v);
+                  if (fieldErrors.accountNumber) setFieldErrors((p) => ({ ...p, accountNumber: validateBankAccountNumber(v) }));
+                }}
+                onBlur={() => setFieldErrors((p) => ({ ...p, accountNumber: validateBankAccountNumber(accountNumber) }))}
+                aria-invalid={Boolean(fieldErrors.accountNumber)}
                 placeholder="e.g. 50200012345678"
-                className="w-full bg-muted/50 border border-input text-foreground px-3 py-2 rounded-lg text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+                className={`w-full bg-muted/50 border ${getFieldBorderClass(fieldErrors.accountNumber)} text-foreground px-3 py-2 rounded-lg text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none transition-all`}
               />
+              <FieldError message={fieldErrors.accountNumber} />
             </div>
 
             <div>
@@ -153,11 +196,19 @@ export default function AddBankModal({
               </label>
               <input
                 type="text"
+                maxLength={FORM_MAX_LENGTHS.ifsc}
                 value={ifscCode}
-                onChange={(e) => setIfscCode(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  const v = sanitizeIfscInput(e.target.value);
+                  setIfscCode(v);
+                  if (fieldErrors.ifscCode) setFieldErrors((p) => ({ ...p, ifscCode: validateIFSC(v) }));
+                }}
+                onBlur={() => setFieldErrors((p) => ({ ...p, ifscCode: validateIFSC(ifscCode) }))}
+                aria-invalid={Boolean(fieldErrors.ifscCode)}
                 placeholder="e.g. HDFC0001234"
-                className="w-full bg-muted/50 border border-input text-foreground px-3 py-2 rounded-lg text-sm font-mono uppercase focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+                className={`w-full bg-muted/50 border ${getFieldBorderClass(fieldErrors.ifscCode)} text-foreground px-3 py-2 rounded-lg text-sm font-mono uppercase focus:ring-2 focus:ring-blue-500 outline-none transition-all`}
               />
+              <FieldError message={fieldErrors.ifscCode} />
             </div>
           </div>
 
@@ -168,11 +219,19 @@ export default function AddBankModal({
               </label>
               <input
                 type="text"
+                maxLength={FORM_MAX_LENGTHS.upiId}
                 value={upiId}
-                onChange={(e) => setUpiId(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setUpiId(v);
+                  if (fieldErrors.upiId) setFieldErrors((p) => ({ ...p, upiId: validateUPI(v) }));
+                }}
+                onBlur={() => setFieldErrors((p) => ({ ...p, upiId: validateUPI(upiId) }))}
+                aria-invalid={Boolean(fieldErrors.upiId)}
                 placeholder="e.g. business@okhdfcbank"
-                className="w-full bg-muted/50 border border-input text-foreground px-3 py-2 rounded-lg text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+                className={`w-full bg-muted/50 border ${getFieldBorderClass(fieldErrors.upiId)} text-foreground px-3 py-2 rounded-lg text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none transition-all`}
               />
+              <FieldError message={fieldErrors.upiId} />
             </div>
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
@@ -180,12 +239,20 @@ export default function AddBankModal({
               </label>
               <input
                 type="number"
+                min="0"
                 step="0.01"
                 value={openingBalance}
-                onChange={(e) => setOpeningBalance(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setOpeningBalance(v);
+                  if (fieldErrors.openingBalance) setFieldErrors((p) => ({ ...p, openingBalance: validateNumberRange(v, "Opening balance", { min: 0 }) }));
+                }}
+                onBlur={() => setFieldErrors((p) => ({ ...p, openingBalance: validateNumberRange(openingBalance, "Opening balance", { min: 0 }) }))}
+                aria-invalid={Boolean(fieldErrors.openingBalance)}
                 placeholder="0.00"
-                className="w-full bg-muted/50 border border-input text-foreground px-3 py-2 rounded-lg text-sm font-mono tabular-nums focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+                className={`w-full bg-muted/50 border ${getFieldBorderClass(fieldErrors.openingBalance)} text-foreground px-3 py-2 rounded-lg text-sm font-mono tabular-nums focus:ring-2 focus:ring-blue-500 outline-none transition-all`}
               />
+              <FieldError message={fieldErrors.openingBalance} />
             </div>
           </div>
 

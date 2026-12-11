@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { api, API_BASE_URL } from "@/utils/api";
 import { getAccessToken, isAuthenticated } from "@/utils/auth";
 import DashboardLayout from "@/components/DashboardLayout";
+import FeaturePaywallGate from "@/components/billing/FeaturePaywallGate";
 import { useToast } from "@/context/ToastContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useFinancialYear } from "@/context/FinancialYearContext";
@@ -75,6 +76,9 @@ export default function BankingPage() {
   const [directionFilter, setDirectionFilter] = useState<DirectionFilter>("ALL");
   const [filterStartDate, setFilterStartDate] = useState<string>("");
   const [filterEndDate, setFilterEndDate] = useState<string>("");
+  const [banksReady, setBanksReady] = useState<boolean>(false);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const lastSummaryKeyRef = useRef<string>("");
 
   // Upload Modal State
   const [isUploadOpen, setIsUploadOpen] = useState<boolean>(false);
@@ -187,20 +191,20 @@ export default function BankingPage() {
   const fetchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
-    if (isValidId(companyId)) {
+    if (banksReady && isValidId(companyId)) {
       if (fetchTimeoutRef.current) {
         clearTimeout(fetchTimeoutRef.current);
       }
       fetchTimeoutRef.current = setTimeout(() => {
         fetchTransactionsAndSummary();
-      }, 250);
+      }, 350);
     }
     return () => {
       if (fetchTimeoutRef.current) {
         clearTimeout(fetchTimeoutRef.current);
       }
     };
-  }, [companyId, selectedBankId, activeTab, activeFY?.id, fromDate, toDate, searchQuery, directionFilter, filterStartDate, filterEndDate]);
+  }, [banksReady, companyId, selectedBankId, activeTab, activeFY?.id, fromDate, toDate, searchQuery, directionFilter, filterStartDate, filterEndDate]);
 
   const getHeaders = () => {
     const token = getAccessToken();
@@ -245,6 +249,7 @@ export default function BankingPage() {
 
   const initializeData = async () => {
     setLoading(true);
+    setBanksReady(false);
     try {
       const token = getAccessToken();
       let cid = isValidId(activeCompanyId) ? activeCompanyId : "";
@@ -298,12 +303,18 @@ export default function BankingPage() {
       console.error(err);
       toast.error("Initialization Failed", err.message || "Failed to load bank accounts.");
     } finally {
+      setBanksReady(true);
       setLoading(false);
     }
   };
 
   const fetchTransactionsAndSummary = async (isManualRefresh = false) => {
     if (!isValidId(companyId)) return;
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
     if (isManualRefresh) setRefreshing(true);
     try {
       const headers = getHeaders();
@@ -359,20 +370,30 @@ export default function BankingPage() {
         summaryParams.end_date = effectiveEndDate;
       }
 
+      const summaryKey = `${companyId}|${selectedBankId || ""}|${activeFY?.id || ""}|${effectiveStartDate || ""}|${effectiveEndDate || ""}`;
+      const shouldFetchSummary = isManualRefresh || summaryKey !== lastSummaryKeyRef.current;
+
       const [txRes, sumRes] = await Promise.all([
         api.get(`${API_BASE_URL}/api/v1/accounting/banking/transactions/`, {
           headers,
           params,
+          signal: controller.signal,
         }),
-        api.get(`${API_BASE_URL}/api/v1/accounting/banking/summary/`, {
-          headers,
-          params: summaryParams,
-        }),
+        shouldFetchSummary
+          ? api.get(`${API_BASE_URL}/api/v1/accounting/banking/summary/`, {
+              headers,
+              params: summaryParams,
+              signal: controller.signal,
+            })
+          : Promise.resolve(null),
       ]);
 
       const fetchedTxs = Array.isArray(txRes.data) ? txRes.data : txRes.data.results || [];
       setTransactions(fetchedTxs);
-      setSummary(sumRes.data);
+      if (sumRes) {
+        lastSummaryKeyRef.current = summaryKey;
+        setSummary(sumRes.data);
+      }
 
       if (selectedBankId && fetchedTxs.length > 0) {
         bankTransactionsRepository.bulkUpsert(
@@ -398,7 +419,10 @@ export default function BankingPage() {
           }))
         ).catch((e: any) => console.warn("Failed to cache bank transactions offline:", e));
       }
-    } catch (err: unknown) {
+    } catch (err: any) {
+      if (err?.name === "CanceledError" || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
+        return;
+      }
       console.error(err);
       let loadedFromCache = false;
       if (selectedBankId) {
@@ -1355,6 +1379,11 @@ export default function BankingPage() {
 
   return (
     <DashboardLayout>
+      <FeaturePaywallGate
+        featureKey="banking_reconciliation"
+        featureTitle="Bank Statement Parsing & Auto-Reconciliation"
+        description="AI-powered bank statement PDF/Excel parsing and automated voucher matching are available on paid plans or during your 7-day free trial."
+      >
       <div className="space-y-6 pb-12">
         {/* Top Header */}
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-border/40 pb-5">
@@ -1625,6 +1654,7 @@ export default function BankingPage() {
           onSuccess={handleBankAdded}
         />
       </div>
+      </FeaturePaywallGate>
     </DashboardLayout>
   );
 }

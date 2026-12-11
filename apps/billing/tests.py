@@ -449,18 +449,35 @@ class BillingAndSubscriptionTests(TestCase):
     # ==========================================
 
     def test_unsubscribed_company_receives_free_baseline(self):
-        """Company with no active subscription receives default baseline entitlements."""
+        """Company with no active subscription receives default baseline entitlements (manual accounting only)."""
         entitlements = EntitlementService.get_company_entitlements(self.company.id)
         self.assertFalse(entitlements["has_active_subscription"])
-        self.assertEqual(entitlements["limits"]["ocr_fast_daily"], 2)
+        self.assertEqual(entitlements["limits"]["ocr_fast_daily"], 0)
         self.assertEqual(entitlements["limits"]["ocr_deep_daily"], 0)
+        self.assertFalse(entitlements["features"]["gst_compliance"])
+        self.assertFalse(entitlements["features"]["banking_reconciliation"])
+        self.assertFalse(entitlements["features"]["b2b_edi_network"])
         self.assertFalse(entitlements["features"]["bi_sales_timeline"])
 
     def test_daily_ocr_quota_enforcement(self):
-        """Daily OCR quota increments atomically and denies further requests when limit reached."""
-        # Baseline limit: 2 fast scans / day
+        """Daily OCR quota blocks free-tier scans (limit 0) and enforces paid-tier limits atomically."""
         metric = "ocr_fast_scans"
         limit_key = "ocr_fast_daily"
+
+        # Free tier baseline: 0 fast scans / day -> Blocked immediately
+        ok, count, max_lim = EntitlementService.check_and_increment_usage(self.company.id, metric, limit_key)
+        self.assertFalse(ok)
+        self.assertEqual(count, 0)
+        self.assertEqual(max_lim, 0)
+
+        # Grant subscription with 2 fast scans / day
+        EntitlementService.grant_enterprise_subscription(
+            company_id=self.company.id,
+            user_id=self.user.id,
+            days=30,
+            custom_limits={"ocr_fast_daily": 2, "ocr_deep_daily": 0},
+            notes="OCR quota test"
+        )
 
         # Scan 1: Allowed
         ok, count, max_lim = EntitlementService.check_and_increment_usage(self.company.id, metric, limit_key)
@@ -591,13 +608,13 @@ class BillingAndSubscriptionTests(TestCase):
             date=timezone.localdate(),
             count=2
         )
-        # Verify blocked on baseline (max_limit=2)
+        # Verify blocked on baseline (max_limit=0)
         allowed, current, max_lim = EntitlementService.check_and_increment_usage(
             self.company.id, "ocr_fast_scans", "ocr_fast_daily"
         )
         self.assertFalse(allowed)
-        self.assertEqual(current, 2)
-        self.assertEqual(max_lim, 2)
+        self.assertEqual(current, 0)
+        self.assertEqual(max_lim, 0)
 
         # 2. Grant Enterprise subscription with elevated quotas
         sub = EntitlementService.grant_enterprise_subscription(
@@ -637,6 +654,47 @@ class BillingAndSubscriptionTests(TestCase):
         self.assertTrue(allowed)
         self.assertEqual(new_count, 1)
         self.assertEqual(max_lim, 1000)
+
+    def test_revoke_subscription_restores_non_subscriber_baseline(self):
+        """Revoking subscription access reverts company cleanly to non-subscriber Free Starter baseline."""
+        from django.core.management import call_command
+        from io import StringIO
+
+        # 1. Grant Enterprise first
+        EntitlementService.grant_enterprise_subscription(
+            company_id=self.company.id,
+            user_id=self.user.id,
+            days=3650,
+            custom_limits={"ocr_fast_daily": 1000, "ocr_deep_daily": 200},
+        )
+        self.assertTrue(EntitlementService.get_company_entitlements(self.company.id)["has_active_subscription"])
+        self.assertTrue(EntitlementService.check_feature_access(self.company.id, "bi_cash_cycle"))
+
+        # 2. Revoke via management command (same path used for production company downgrade)
+        out = StringIO()
+        call_command("revoke_enterprise_access", company_id=str(self.company.id), stdout=out)
+        self.assertIn("Removed Subscriptions: 1", out.getvalue())
+
+        # 3. Verify non-subscriber state across service & API
+        self.assertIsNone(EntitlementService.get_company_subscription(self.company.id))
+        self.assertIsNone(EntitlementService.get_latest_company_subscription(self.company.id))
+
+        entitlements = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertFalse(entitlements["has_active_subscription"])
+        self.assertFalse(entitlements["has_paid_access"])
+        self.assertEqual(entitlements["access_state"], "free")
+        self.assertEqual(entitlements["plan_id"], "free_tier")
+        self.assertEqual(entitlements["limits"]["ocr_fast_daily"], 0)
+        self.assertEqual(entitlements["limits"]["ocr_deep_daily"], 0)
+        self.assertFalse(EntitlementService.check_feature_access(self.company.id, "bi_sales_forecast"))
+        self.assertFalse(EntitlementService.check_feature_access(self.company.id, "bi_cash_cycle"))
+
+        sub_res = self.client.get(reverse('billing-subscription') + f"?company_id={self.company.id}")
+        self.assertEqual(sub_res.status_code, status.HTTP_200_OK)
+        self.assertIsNone(sub_res.data["subscription"])
+        self.assertIsNone(sub_res.data["latest_subscription"])
+        self.assertEqual(sub_res.data["entitlements"]["plan_id"], "free_tier")
+        self.assertFalse(sub_res.data["entitlements"]["has_active_subscription"])
 
     # ==========================================
     # 10. Audit Regression & Security Integrity Suite

@@ -9,6 +9,15 @@ import DashboardLayout from '@/components/DashboardLayout';
 import { useCompany } from '@/context/CompanyContext';
 import { useToast } from '@/context/ToastContext';
 import BarcodeScannerModal from '@/components/modals/BarcodeScannerModal';
+import { FieldError, getFieldBorderClass } from '@/components/ui/FieldError';
+import {
+  FORM_MAX_LENGTHS,
+  getFirstValidationError,
+  sanitizeDigitsInput,
+  validateHSN,
+  validateNumberRange,
+  validateTextField,
+} from '@/lib/validation/form-validators';
 import { 
   Plus, 
   Trash2, 
@@ -81,6 +90,7 @@ export default function NewItemInCategoryPage() {
   const [complexityLevel, setComplexityLevel] = useState(1);
   const [enableAdvancedItemCreation, setEnableAdvancedItemCreation] = useState(false);
   const [warehouses, setWarehouses] = useState<any[]>([]);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string | undefined>>({});
 
   useEffect(() => {
     if (!isAuthenticated()) { router.push('/login'); return; }
@@ -213,6 +223,31 @@ export default function NewItemInCategoryPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const errs: Record<string, string | undefined> = {
+      name: validateTextField(formData.name, 'Item name', { required: true, maxLength: FORM_MAX_LENGTHS.name }),
+      selling_price: validateNumberRange(formData.selling_price, 'Maximum Retail Price (MRP)', { required: true, min: 0 }),
+      purchase_price: validateNumberRange(formData.purchase_price, 'Purchase price', { min: 0 }),
+      min_selling_price: validateNumberRange(formData.min_selling_price, 'Min selling price', { min: 0 }),
+      wholesaler_price: validateNumberRange(formData.wholesaler_price, 'Wholesale price', { min: 0 }),
+      opening_qty: validateNumberRange(formData.opening_qty, 'Opening quantity', { min: 0 }),
+      reorder_level: validateNumberRange(formData.reorder_level, 'Minimum required quantity', { min: 0 }),
+      conversion_factor: formData.alternate_unit
+        ? validateNumberRange(formData.conversion_factor, 'Unit conversion factor', { required: true, positiveOnly: true })
+        : undefined,
+      override_hsn_code: formData.tax_override ? validateHSN(formData.override_hsn_code) : undefined,
+    };
+    const sellNum = parseFloat(formData.selling_price);
+    const minSellNum = parseFloat(formData.min_selling_price);
+    if (!errs.min_selling_price && Number.isFinite(sellNum) && Number.isFinite(minSellNum) && minSellNum > sellNum) {
+      errs.min_selling_price = 'Min sell price cannot exceed MRP.';
+    }
+    const firstErr = getFirstValidationError(errs);
+    if (firstErr) {
+      setFieldErrors(errs);
+      toast.error('Please fix item validation errors', firstErr);
+      return;
+    }
+    setFieldErrors({});
     setSaving(true);
     try {
       const token = getAccessToken();
@@ -282,7 +317,7 @@ export default function NewItemInCategoryPage() {
             </div>
           </div>
 
-          <form onSubmit={handleSave}>
+          <form onSubmit={handleSave} noValidate>
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
 
               {/* ──── LEFT: Form (2 cols) ──── */}
@@ -304,11 +339,18 @@ export default function NewItemInCategoryPage() {
                           required
                           type="text"
                           autoFocus
+                          maxLength={FORM_MAX_LENGTHS.name}
                           placeholder="e.g. A-32, iPhone 15 Pro"
                           value={formData.name}
-                          onChange={e => setFormData({ ...formData, name: e.target.value })}
-                          className="w-full bg-background border border-input text-foreground placeholder:text-muted-foreground p-3 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-base sm:text-lg shadow-xs"
+                          onChange={e => {
+                            setFormData({ ...formData, name: e.target.value });
+                            if (fieldErrors.name) setFieldErrors((p) => ({ ...p, name: validateTextField(e.target.value, 'Item name', { required: true, maxLength: FORM_MAX_LENGTHS.name }) }));
+                          }}
+                          onBlur={() => setFieldErrors((p) => ({ ...p, name: validateTextField(formData.name, 'Item name', { required: true, maxLength: FORM_MAX_LENGTHS.name }) }))}
+                          aria-invalid={Boolean(fieldErrors.name)}
+                          className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.name)} text-foreground placeholder:text-muted-foreground p-3 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-base sm:text-lg shadow-xs`}
                         />
+                        <FieldError message={fieldErrors.name} />
                       </div>
                       
                       {/* Alias */}
@@ -370,23 +412,36 @@ export default function NewItemInCategoryPage() {
                         <input
                           required
                           type="number"
+                          min="0"
                           step="0.01"
                           placeholder="0.00"
                           value={formData.selling_price}
-                          onChange={e => setFormData({ ...formData, selling_price: e.target.value })}
-                          className="w-full bg-background border border-blue-500/40 text-emerald-600 dark:text-emerald-400 font-bold p-3 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-xs"
+                          onChange={e => {
+                            setFormData({ ...formData, selling_price: e.target.value });
+                            if (fieldErrors.selling_price) setFieldErrors((p) => ({ ...p, selling_price: validateNumberRange(e.target.value, 'Maximum Retail Price (MRP)', { required: true, min: 0 }) }));
+                          }}
+                          onBlur={() => setFieldErrors((p) => ({ ...p, selling_price: validateNumberRange(formData.selling_price, 'Maximum Retail Price (MRP)', { required: true, min: 0 }) }))}
+                          aria-invalid={Boolean(fieldErrors.selling_price)}
+                          className={`w-full bg-background border ${fieldErrors.selling_price ? 'border-rose-500' : 'border-blue-500/40'} text-emerald-600 dark:text-emerald-400 font-bold p-3 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-xs`}
                         />
+                        <FieldError message={fieldErrors.selling_price} />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-emerald-600 dark:text-emerald-400 mb-1.5">Purchase / Cost Price (₹)</label>
                         <input
                           type="number"
+                          min="0"
                           step="0.01"
                           placeholder="0.00"
                           value={formData.purchase_price}
-                          onChange={e => setFormData({ ...formData, purchase_price: e.target.value })}
-                          className="w-full bg-background border border-input text-foreground font-medium p-3 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none transition-all shadow-xs"
+                          onChange={e => {
+                            setFormData({ ...formData, purchase_price: e.target.value });
+                            if (fieldErrors.purchase_price) setFieldErrors((p) => ({ ...p, purchase_price: validateNumberRange(e.target.value, 'Purchase price', { min: 0 }) }));
+                          }}
+                          aria-invalid={Boolean(fieldErrors.purchase_price)}
+                          className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.purchase_price)} text-foreground font-medium p-3 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none transition-all shadow-xs`}
                         />
+                        <FieldError message={fieldErrors.purchase_price} />
                         {parseFloat(formData.selling_price) > 0 && parseFloat(formData.purchase_price) > 0 && (
                           <p className="text-[11px] text-muted-foreground mt-1">
                             Margin: <span className={margin >= 0 ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-rose-600 dark:text-rose-400 font-semibold"}>
@@ -833,7 +888,20 @@ export default function NewItemInCategoryPage() {
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div>
                                   <label className="block text-xs text-muted-foreground mb-1">Custom HSN Code</label>
-                                  <input type="text" value={formData.override_hsn_code} onChange={e => setFormData({...formData, override_hsn_code: e.target.value})} className="w-full bg-background border border-input text-foreground p-2 rounded-lg text-sm outline-none shadow-xs" />
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    maxLength={FORM_MAX_LENGTHS.hsn}
+                                    value={formData.override_hsn_code}
+                                    onChange={e => {
+                                      const clean = sanitizeDigitsInput(e.target.value, FORM_MAX_LENGTHS.hsn);
+                                      setFormData({...formData, override_hsn_code: clean});
+                                      if (fieldErrors.override_hsn_code) setFieldErrors((p) => ({ ...p, override_hsn_code: validateHSN(clean) }));
+                                    }}
+                                    aria-invalid={Boolean(fieldErrors.override_hsn_code)}
+                                    className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.override_hsn_code)} text-foreground p-2 rounded-lg text-sm font-mono outline-none shadow-xs`}
+                                  />
+                                  <FieldError message={fieldErrors.override_hsn_code} />
                                 </div>
                                 <div>
                                   <label className="block text-xs text-muted-foreground mb-1">Custom GST Rate (%)</label>

@@ -11,6 +11,17 @@ import StateSelect from '@/components/StateSelect';
 import { useToast } from '@/context/ToastContext';
 import { Plus, Trash2, AlertCircle, CheckCircle2, ArrowLeft, Sparkles, Loader2, ShieldCheck } from 'lucide-react';
 import { gstApi, GSTTaxpayerDetails } from '@/lib/api/gst';
+import { FieldError, getFieldBorderClass } from '@/components/ui/FieldError';
+import { getStateByCode } from '@/utils/gstStates';
+import {
+  FORM_MAX_LENGTHS,
+  PartyFormErrors,
+  getFirstValidationError,
+  sanitizeGstinInput,
+  sanitizePhoneInput,
+  validatePartyForm,
+  validateGSTIN,
+} from '@/lib/validation/form-validators';
 
 interface PendingInvoice {
   invoice_number: string;
@@ -56,19 +67,54 @@ export default function NewCustomerPage() {
 
   // Conflict state
   const [conflictData, setConflictData] = useState<any>(null);
+  const [fieldErrors, setFieldErrors] = useState<PartyFormErrors>({});
 
   // GSTIN Lookup State
   const [fetchingGst, setFetchingGst] = useState(false);
   const [gstDetails, setGstDetails] = useState<GSTTaxpayerDetails | null>(null);
 
+  const buildValidationInput = (overrideData = formData, overrideRows = pendingInvoices) => ({
+    name: overrideData.name,
+    nameLabel: 'Customer name',
+    gstin: overrideData.gstin,
+    state_code: overrideData.state_code,
+    phone: overrideData.phone,
+    email: overrideData.email,
+    address: overrideData.address,
+    discount_percent: overrideData.discount_percent,
+    credit_limit: overrideData.credit_limit,
+    credit_period_days: overrideData.credit_period_days,
+    opening_balance: hasOpeningBalance ? openingBalance : undefined,
+    has_opening_balance: hasOpeningBalance,
+    tracking_mode: trackingMode,
+    pending_rows: overrideRows.map((inv) => ({
+      docNumber: inv.invoice_number,
+      voucher_date: inv.voucher_date,
+      due_date: inv.due_date,
+      amount: inv.amount,
+    })),
+    rowLabel: 'Invoice',
+  });
+
+  const validateSingleField = (field: keyof PartyFormErrors, nextData = formData) => {
+    const allErrors = validatePartyForm(buildValidationInput(nextData));
+    setFieldErrors((prev) => ({
+      ...prev,
+      [field]: allErrors[field],
+      ...(field === 'state_code' ? { gstin: allErrors.gstin } : {}),
+    }));
+  };
+
   const handleLookupGst = async (overrideGstin?: string) => {
-    const targetGstin = (overrideGstin || formData.gstin || '').trim().toUpperCase();
+    const targetGstin = sanitizeGstinInput(overrideGstin || formData.gstin);
     if (!targetGstin) {
       toast.warning('Please enter a GSTIN first');
       return;
     }
-    if (targetGstin.length !== 15) {
-      toast.warning('GSTIN must be exactly 15 characters');
+    const gstErr = validateGSTIN(targetGstin, { stateCode: formData.state_code });
+    if (gstErr) {
+      setFieldErrors((prev) => ({ ...prev, gstin: gstErr }));
+      toast.warning('Invalid GSTIN', gstErr);
       return;
     }
 
@@ -147,21 +193,24 @@ export default function NewCustomerPage() {
   };
 
   const handleSave = async (roleAction?: string) => {
-    if (!formData.name.trim()) {
-      toast.error("Customer name is required");
+    const validationErrors = validatePartyForm(buildValidationInput());
+    if (Object.keys(validationErrors).length > 0) {
+      setFieldErrors(validationErrors);
+      toast.error('Please fix form validation errors', getFirstValidationError(validationErrors) || 'Check highlighted fields.');
       return;
     }
-
-    if (hasOpeningBalance && trackingMode === 'INVOICES' && !isReconciled) {
-      toast.error("Invoice total does not match opening balance", `Entered: ₹${invoicesSum}, Required: ₹${targetOpNum}`);
-      return;
-    }
+    setFieldErrors({});
 
     setSaving(true);
     try {
       const token = getAccessToken();
       const payload: any = {
         ...formData,
+        name: formData.name.trim(),
+        gstin: formData.gstin.trim().toUpperCase(),
+        phone: formData.phone.trim(),
+        email: formData.email.trim(),
+        address: formData.address.trim(),
         discount_percent: formData.discount_percent ? parseFloat(formData.discount_percent) : 0,
         credit_limit: formData.credit_limit ? parseFloat(formData.credit_limit) : null,
         credit_period_days: parseInt(formData.credit_period_days) || 0,
@@ -214,7 +263,7 @@ export default function NewCustomerPage() {
         </div>
 
         {/* Form Container */}
-        <form onSubmit={(e) => { e.preventDefault(); handleSave(); }} className="space-y-6">
+        <form onSubmit={(e) => { e.preventDefault(); handleSave(); }} noValidate className="space-y-6">
           {/* 1. Basic Party Details Card */}
           <div className="bg-card border border-border/40 rounded-2xl shadow-sm p-5 sm:p-6 space-y-5">
             <h2 className="text-sm font-bold uppercase tracking-wider text-muted-foreground">Basic Information</h2>
@@ -227,40 +276,61 @@ export default function NewCustomerPage() {
                 <input 
                   required 
                   type="text" 
-                  placeholder="e.g. Acme Enterprises" 
-                  value={formData.name} 
-                  onChange={e => setFormData({...formData, name: e.target.value})} 
-                  className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all" 
+                  maxLength={FORM_MAX_LENGTHS.name}
+                  placeholder="e.g. Acme Enterprises"
+                  value={formData.name}
+                  onChange={e => {
+                    const next = { ...formData, name: e.target.value };
+                    setFormData(next);
+                    if (fieldErrors.name) validateSingleField('name', next);
+                  }}
+                  onBlur={() => validateSingleField('name')}
+                  aria-invalid={Boolean(fieldErrors.name)}
+                  className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.name)} text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all`}
                 />
+                <FieldError message={fieldErrors.name} />
               </div>
 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="block text-sm font-medium text-foreground">GSTIN (Optional)</label>
-                  {formData.gstin.length === 15 && (
-                    <span className="text-[11px] text-muted-foreground font-mono">15 digits</span>
+                  {formData.gstin.length > 0 && (
+                    <span className={`text-[11px] font-mono ${formData.gstin.length === 15 ? 'text-emerald-500' : 'text-muted-foreground'}`}>
+                      {formData.gstin.length}/15
+                    </span>
                   )}
                 </div>
                 <div className="relative flex items-center">
                   <input 
                     type="text" 
-                    maxLength={15}
-                    placeholder="15-digit GSTIN (e.g. 27AADCB2230M1ZT)" 
-                    value={formData.gstin} 
+                    maxLength={FORM_MAX_LENGTHS.gstin}
+                    placeholder="e.g. 27AADCB2230M1ZT"
+                    value={formData.gstin}
                     onChange={e => {
-                      const val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-                      setFormData({...formData, gstin: val});
+                      const val = sanitizeGstinInput(e.target.value);
+                      const derivedState = val.length >= 2 && getStateByCode(val.slice(0, 2)) ? val.slice(0, 2) : '';
+                      const next = {
+                        ...formData,
+                        gstin: val,
+                        state_code: !formData.state_code && derivedState ? derivedState : formData.state_code,
+                      };
+                      setFormData(next);
                       if (val.length === 15 && val !== gstDetails?.gstin) {
                         if (gstDetails) setGstDetails(null);
                       }
-                    }} 
+                      if (fieldErrors.gstin || val.length === 15 || val.length === 0) {
+                        validateSingleField('gstin', next);
+                      }
+                    }}
+                    onBlur={() => validateSingleField('gstin')}
                     onKeyDown={e => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         handleLookupGst();
                       }
                     }}
-                    className="w-full bg-muted/40 border border-input text-foreground p-3 pr-28 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono uppercase" 
+                    aria-invalid={Boolean(fieldErrors.gstin)}
+                    className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.gstin)} text-foreground p-3 pr-32 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono uppercase`}
                   />
                   <button
                     type="button"
@@ -281,6 +351,7 @@ export default function NewCustomerPage() {
                     )}
                   </button>
                 </div>
+                <FieldError message={fieldErrors.gstin} />
               </div>
 
               {gstDetails && (
@@ -321,43 +392,74 @@ export default function NewCustomerPage() {
               <div>
                 <StateSelect
                   value={formData.state_code}
-                  onChange={(code) => setFormData({...formData, state_code: code})}
+                  onChange={(code) => {
+                    const next = { ...formData, state_code: code };
+                    setFormData(next);
+                    validateSingleField('state_code', next);
+                  }}
                   label="State / Union Territory"
                   placeholder="Select state..."
                 />
+                <FieldError message={fieldErrors.state_code} />
               </div>
 
               <div>
                 <label className="block text-sm font-medium text-foreground mb-1.5">Phone Number</label>
                 <input 
                   type="tel" 
+                  inputMode="tel"
+                  maxLength={FORM_MAX_LENGTHS.phone}
                   placeholder="10-digit mobile or landline" 
                   value={formData.phone} 
-                  onChange={e => setFormData({...formData, phone: e.target.value})} 
-                  className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono" 
+                  onChange={e => {
+                    const sanitized = sanitizePhoneInput(e.target.value);
+                    const next = { ...formData, phone: sanitized };
+                    setFormData(next);
+                    if (fieldErrors.phone) validateSingleField('phone', next);
+                  }}
+                  onBlur={() => validateSingleField('phone')}
+                  aria-invalid={Boolean(fieldErrors.phone)}
+                  className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.phone)} text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono`}
                 />
+                <FieldError message={fieldErrors.phone} />
               </div>
 
               <div>
                 <label className="block text-sm font-medium text-foreground mb-1.5">Email Address</label>
                 <input 
                   type="email" 
+                  maxLength={FORM_MAX_LENGTHS.email}
                   placeholder="invoicing@customer.com" 
                   value={formData.email} 
-                  onChange={e => setFormData({...formData, email: e.target.value})} 
-                  className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all" 
+                  onChange={e => {
+                    const next = { ...formData, email: e.target.value };
+                    setFormData(next);
+                    if (fieldErrors.email) validateSingleField('email', next);
+                  }}
+                  onBlur={() => validateSingleField('email')}
+                  aria-invalid={Boolean(fieldErrors.email)}
+                  className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.email)} text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all`}
                 />
+                <FieldError message={fieldErrors.email} />
               </div>
 
               <div className="sm:col-span-2">
                 <label className="block text-sm font-medium text-foreground mb-1.5">Billing Address</label>
                 <textarea 
                   rows={2} 
+                  maxLength={FORM_MAX_LENGTHS.address}
                   placeholder="Street address, building, city, pin code" 
                   value={formData.address} 
-                  onChange={e => setFormData({...formData, address: e.target.value})} 
-                  className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all resize-none"
+                  onChange={e => {
+                    const next = { ...formData, address: e.target.value };
+                    setFormData(next);
+                    if (fieldErrors.address) validateSingleField('address', next);
+                  }}
+                  onBlur={() => validateSingleField('address')}
+                  aria-invalid={Boolean(fieldErrors.address)}
+                  className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.address)} text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all resize-none`}
                 />
+                <FieldError message={fieldErrors.address} />
               </div>
             </div>
           </div>
@@ -393,10 +495,17 @@ export default function NewCustomerPage() {
                   step="1000"
                   placeholder="e.g. 100000" 
                   value={formData.credit_limit} 
-                  onChange={e => setFormData({...formData, credit_limit: e.target.value})} 
-                  className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono" 
+                  onChange={e => {
+                    const next = { ...formData, credit_limit: e.target.value };
+                    setFormData(next);
+                    if (fieldErrors.credit_limit) validateSingleField('credit_limit', next);
+                  }}
+                  onBlur={() => validateSingleField('credit_limit')}
+                  aria-invalid={Boolean(fieldErrors.credit_limit)}
+                  className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.credit_limit)} text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono`}
                 />
                 <p className="text-[11px] text-muted-foreground mt-1">Warns when outstanding exceeds limit</p>
+                <FieldError message={fieldErrors.credit_limit} />
               </div>
 
               <div>
@@ -408,10 +517,17 @@ export default function NewCustomerPage() {
                   step="0.1"
                   placeholder="e.g. 5.0" 
                   value={formData.discount_percent} 
-                  onChange={e => setFormData({...formData, discount_percent: e.target.value})} 
-                  className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono" 
+                  onChange={e => {
+                    const next = { ...formData, discount_percent: e.target.value };
+                    setFormData(next);
+                    if (fieldErrors.discount_percent) validateSingleField('discount_percent', next);
+                  }}
+                  onBlur={() => validateSingleField('discount_percent')}
+                  aria-invalid={Boolean(fieldErrors.discount_percent)}
+                  className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.discount_percent)} text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono`}
                 />
                 <p className="text-[11px] text-muted-foreground mt-1">Pre-fills on sales invoice lines</p>
+                <FieldError message={fieldErrors.discount_percent} />
               </div>
             </div>
           </div>
@@ -457,9 +573,18 @@ export default function NewCustomerPage() {
                       required={hasOpeningBalance}
                       placeholder="e.g. 50000"
                       value={openingBalance}
-                      onChange={e => setOpeningBalance(e.target.value)}
-                      className="w-full bg-muted/40 border border-input text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono text-lg font-bold"
+                      onChange={e => {
+                        setOpeningBalance(e.target.value);
+                        if (fieldErrors.opening_balance) {
+                          const errs = validatePartyForm({ ...buildValidationInput(), opening_balance: e.target.value });
+                          setFieldErrors((prev) => ({ ...prev, opening_balance: errs.opening_balance }));
+                        }
+                      }}
+                      onBlur={() => validateSingleField('opening_balance')}
+                      aria-invalid={Boolean(fieldErrors.opening_balance)}
+                      className={`w-full bg-muted/40 border ${getFieldBorderClass(fieldErrors.opening_balance)} text-foreground p-3 rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono text-lg font-bold`}
                     />
+                    <FieldError message={fieldErrors.opening_balance} />
                   </div>
 
                   <div>
@@ -584,6 +709,7 @@ export default function NewCustomerPage() {
                         {isReconciled ? "Balanced" : "Mismatch"}
                       </span>
                     </div>
+                    <FieldError message={fieldErrors.pending_rows} />
                   </div>
                 )}
               </div>

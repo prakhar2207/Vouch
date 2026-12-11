@@ -559,11 +559,8 @@ class AdvancedProtocolMechanismsTests(TestCase):
             "client_operations": [op_data]
         }
         resp = c.post('/api/v1/protocol/sync/', data=payload, format='json')
-        self.assertEqual(resp.status_code, 200)
-        resp_data = resp.json()
-        self.assertEqual(resp_data['status'], 'SYNC_SUCCESS')
-        self.assertIn('state_commitment', resp_data)
-        self.assertIn('merkle_state_roots', resp_data)
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["status"], "SESSION_REQUIRED")
 
     def test_device_registration_and_revocation_api(self):
         """Verifies cryptographic device registration endpoint and subsequent revocation enforcement."""
@@ -852,7 +849,8 @@ class AdvancedProtocolMechanismsTests(TestCase):
         self.assertEqual(bad_res.json()["status"], "SYNC_REJECTED")
         self.assertIn("Canonical transaction hash mismatch", bad_res.json()["reason"])
 
-        # 2. Honest client sends genuine canonical transaction & verified hash -> Success
+        # 2. A genuine payload still cannot bridge into accounting without a
+        # committed, participant-bound handshake session.
         good_payload = {
             "transaction_id": "TX-CANON-01",
             "client_replica_id": "REP-CANON-01",
@@ -862,8 +860,8 @@ class AdvancedProtocolMechanismsTests(TestCase):
             "client_operations": [op_data]
         }
         good_res = c.post('/api/v1/protocol/sync/', data=good_payload, format='json')
-        self.assertEqual(good_res.status_code, 200)
-        self.assertEqual(good_res.json()["status"], "SYNC_SUCCESS")
+        self.assertEqual(good_res.status_code, 403)
+        self.assertEqual(good_res.json()["status"], "SESSION_REQUIRED")
 
     def test_device_duplicate_registration_rejected_409(self):
         """Verifies POST /api/v1/protocol/devices/register/ returns 409 Conflict when device_id already exists."""

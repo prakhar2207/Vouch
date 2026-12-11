@@ -7,6 +7,19 @@ import { getAccessToken } from "@/utils/auth";
 import StateSelect from "@/components/StateSelect";
 import { Sparkles, Loader2 } from "lucide-react";
 import { gstApi } from "@/lib/api/gst";
+import { FieldError, getFieldBorderClass } from "@/components/ui/FieldError";
+import { getStateByCode } from "@/utils/gstStates";
+import {
+  FORM_MAX_LENGTHS,
+  getFirstValidationError,
+  sanitizeDigitsInput,
+  sanitizeGstinInput,
+  validateGSTIN,
+  validateHSN,
+  validateNumberRange,
+  validateStateCode,
+  validateTextField,
+} from "@/lib/validation/form-validators";
 
 export default function QuickCreateModal() {
   const { isAltCOpen, setIsAltCOpen, altCEntityType, notifyAltCCreated } = useShortcuts();
@@ -23,10 +36,16 @@ export default function QuickCreateModal() {
   const [ledgerType, setLedgerType] = useState("CUSTOMER");
   const [gstin, setGstin] = useState("");
   const [stateCode, setStateCode] = useState("09");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string | undefined>>({});
 
   const handleLookupGst = async () => {
-    const targetGstin = gstin.trim().toUpperCase();
-    if (targetGstin.length !== 15) return;
+    const targetGstin = sanitizeGstinInput(gstin);
+    const gstErr = validateGSTIN(targetGstin, { required: true, stateCode });
+    if (gstErr) {
+      setFieldErrors((prev) => ({ ...prev, gstin: gstErr }));
+      setError(gstErr);
+      return;
+    }
     setFetchingGst(true);
     setError(null);
     try {
@@ -108,7 +127,22 @@ export default function QuickCreateModal() {
 
   const handleSaveLedger = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ledgerName || !companyId) return;
+    const errs: Record<string, string | undefined> = {
+      ledgerName: validateTextField(ledgerName, "Ledger / Party name", { required: true, maxLength: FORM_MAX_LENGTHS.name }),
+      gstin: validateGSTIN(gstin, { stateCode }),
+      stateCode: validateStateCode(stateCode),
+    };
+    const firstErr = getFirstValidationError(errs);
+    if (firstErr) {
+      setFieldErrors(errs);
+      setError(firstErr);
+      return;
+    }
+    if (!companyId) {
+      setError("Company workspace is not selected.");
+      return;
+    }
+    setFieldErrors({});
 
     setSaving(true);
     setError(null);
@@ -117,10 +151,10 @@ export default function QuickCreateModal() {
       const headers = { Authorization: `Bearer ${token}` };
 
       const payload = {
-        name: ledgerName,
+        name: ledgerName.trim(),
         group_name: ledgerGroup,
         ledger_type: ledgerType,
-        gstin: gstin.toUpperCase(),
+        gstin: gstin.trim().toUpperCase(),
         state_code: stateCode,
       };
 
@@ -141,7 +175,23 @@ export default function QuickCreateModal() {
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!productName || !companyId) return;
+    const errs: Record<string, string | undefined> = {
+      productName: validateTextField(productName, "Product / Item name", { required: true, maxLength: FORM_MAX_LENGTHS.name }),
+      hsnCode: validateHSN(hsnCode),
+      unit: validateTextField(unit, "Unit of measurement", { required: true, maxLength: 20 }),
+      price: validateNumberRange(price, "Standard rate", { min: 0 }),
+    };
+    const firstErr = getFirstValidationError(errs);
+    if (firstErr) {
+      setFieldErrors(errs);
+      setError(firstErr);
+      return;
+    }
+    if (!companyId) {
+      setError("Company workspace is not selected.");
+      return;
+    }
+    setFieldErrors({});
 
     setSaving(true);
     setError(null);
@@ -150,11 +200,11 @@ export default function QuickCreateModal() {
       const headers = { Authorization: `Bearer ${token}` };
 
       const payload = {
-        name: productName,
-        sku: sku || productName.toUpperCase().slice(0, 4) + "-" + Math.floor(Math.random() * 1000),
-        hsn_code: hsnCode,
+        name: productName.trim(),
+        sku: sku.trim() || productName.trim().toUpperCase().slice(0, 4) + "-" + Math.floor(Math.random() * 1000),
+        hsn_code: hsnCode.trim(),
         gst_rate: Number(gstRate),
-        unit: unit,
+        unit: unit.trim().toUpperCase(),
         selling_price: Number(price),
         purchase_price: Number(price),
       };
@@ -197,7 +247,7 @@ export default function QuickCreateModal() {
         {/* Tab Switcher */}
         <div className="flex bg-muted/50 p-1 rounded-xl border border-border/60">
           <button
-            onClick={() => setActiveTab("LEDGER")}
+            onClick={() => { setActiveTab("LEDGER"); setFieldErrors({}); setError(null); }}
             type="button"
             className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               activeTab === "LEDGER" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
@@ -206,7 +256,7 @@ export default function QuickCreateModal() {
             Party / Ledger Master
           </button>
           <button
-            onClick={() => setActiveTab("PRODUCT")}
+            onClick={() => { setActiveTab("PRODUCT"); setFieldErrors({}); setError(null); }}
             type="button"
             className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               activeTab === "PRODUCT" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
@@ -224,18 +274,25 @@ export default function QuickCreateModal() {
 
         {/* Ledger Form */}
         {activeTab === "LEDGER" && (
-          <form onSubmit={handleSaveLedger} className="space-y-4">
+          <form onSubmit={handleSaveLedger} noValidate className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1">Ledger / Party Name</label>
+              <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1">Ledger / Party Name *</label>
               <input
                 ref={firstInputRef}
                 type="text"
+                maxLength={FORM_MAX_LENGTHS.name}
                 value={ledgerName}
-                onChange={(e) => setLedgerName(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLedgerName(val);
+                  if (fieldErrors.ledgerName) setFieldErrors((p) => ({ ...p, ledgerName: validateTextField(val, "Ledger / Party name", { required: true, maxLength: FORM_MAX_LENGTHS.name }) }));
+                }}
                 placeholder="e.g. Shyam Traders"
                 required
-                className="w-full bg-background border border-border text-foreground p-2.5 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                aria-invalid={Boolean(fieldErrors.ledgerName)}
+                className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.ledgerName)} text-foreground p-2.5 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all`}
               />
+              <FieldError message={fieldErrors.ledgerName} />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -282,11 +339,19 @@ export default function QuickCreateModal() {
                 <div className="relative flex items-center">
                   <input
                     type="text"
-                    maxLength={15}
+                    maxLength={FORM_MAX_LENGTHS.gstin}
                     value={gstin}
-                    onChange={(e) => setGstin(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-                    placeholder="2-Digit State + PAN..."
-                    className="w-full bg-background border border-border text-foreground p-2.5 rounded-xl text-sm font-mono uppercase outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                    onChange={(e) => {
+                      const val = sanitizeGstinInput(e.target.value);
+                      setGstin(val);
+                      if (val.length >= 2 && getStateByCode(val.slice(0, 2))) {
+                        setStateCode(val.slice(0, 2));
+                      }
+                      if (fieldErrors.gstin) setFieldErrors((p) => ({ ...p, gstin: validateGSTIN(val, { stateCode }) }));
+                    }}
+                    placeholder="e.g. 09AADCB2230M1Z7"
+                    aria-invalid={Boolean(fieldErrors.gstin)}
+                    className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.gstin)} text-foreground p-2.5 pr-16 rounded-xl text-sm font-mono uppercase outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all`}
                   />
                   {gstin.length === 15 && !fetchingGst && (
                     <button
@@ -298,11 +363,24 @@ export default function QuickCreateModal() {
                     </button>
                   )}
                 </div>
+                <FieldError message={fieldErrors.gstin} />
               </div>
             </div>
 
             <div>
-              <StateSelect value={stateCode} onChange={setStateCode} label="State Code / Place of Supply" />
+              <StateSelect
+                value={stateCode}
+                onChange={(code) => {
+                  setStateCode(code);
+                  setFieldErrors((p) => ({
+                    ...p,
+                    stateCode: validateStateCode(code),
+                    gstin: validateGSTIN(gstin, { stateCode: code }),
+                  }));
+                }}
+                label="State Code / Place of Supply"
+              />
+              <FieldError message={fieldErrors.stateCode} />
             </div>
 
             <div className="flex items-center justify-end gap-3 pt-2">
@@ -326,18 +404,25 @@ export default function QuickCreateModal() {
 
         {/* Product Form */}
         {activeTab === "PRODUCT" && (
-          <form onSubmit={handleSaveProduct} className="space-y-4">
+          <form onSubmit={handleSaveProduct} noValidate className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1">Product / Item Name</label>
+              <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1">Product / Item Name *</label>
               <input
                 ref={productInputRef}
                 type="text"
+                maxLength={FORM_MAX_LENGTHS.name}
                 value={productName}
-                onChange={(e) => setProductName(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setProductName(val);
+                  if (fieldErrors.productName) setFieldErrors((p) => ({ ...p, productName: validateTextField(val, "Product / Item name", { required: true, maxLength: FORM_MAX_LENGTHS.name }) }));
+                }}
                 placeholder="e.g. Precision Industrial Bearing"
                 required
-                className="w-full bg-background border border-border text-foreground p-2.5 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                aria-invalid={Boolean(fieldErrors.productName)}
+                className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.productName)} text-foreground p-2.5 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all`}
               />
+              <FieldError message={fieldErrors.productName} />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -345,11 +430,19 @@ export default function QuickCreateModal() {
                 <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1">HSN / SAC Code</label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  maxLength={FORM_MAX_LENGTHS.hsn}
                   value={hsnCode}
-                  onChange={(e) => setHsnCode(e.target.value)}
+                  onChange={(e) => {
+                    const val = sanitizeDigitsInput(e.target.value, FORM_MAX_LENGTHS.hsn);
+                    setHsnCode(val);
+                    if (fieldErrors.hsnCode) setFieldErrors((p) => ({ ...p, hsnCode: validateHSN(val) }));
+                  }}
                   placeholder="e.g. 84821010"
-                  className="w-full bg-background border border-border text-foreground p-2.5 rounded-xl text-sm font-mono outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                  aria-invalid={Boolean(fieldErrors.hsnCode)}
+                  className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.hsnCode)} text-foreground p-2.5 rounded-xl text-sm font-mono outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all`}
                 />
+                <FieldError message={fieldErrors.hsnCode} />
               </div>
 
               <div>
@@ -384,11 +477,19 @@ export default function QuickCreateModal() {
                 <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1">Standard Rate (₹)</label>
                 <input
                   type="number"
+                  min="0"
+                  step="0.01"
                   value={price}
-                  onChange={(e) => setPrice(Number(e.target.value))}
+                  onChange={(e) => {
+                    const num = Number(e.target.value);
+                    setPrice(num);
+                    if (fieldErrors.price) setFieldErrors((p) => ({ ...p, price: validateNumberRange(e.target.value, "Standard rate", { min: 0 }) }));
+                  }}
                   placeholder="0.00"
-                  className="w-full bg-background border border-border text-foreground p-2.5 rounded-xl text-sm font-mono outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                  aria-invalid={Boolean(fieldErrors.price)}
+                  className={`w-full bg-background border ${getFieldBorderClass(fieldErrors.price)} text-foreground p-2.5 rounded-xl text-sm font-mono outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all`}
                 />
+                <FieldError message={fieldErrors.price} />
               </div>
             </div>
 

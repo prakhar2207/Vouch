@@ -61,6 +61,7 @@ def _resolve_authorized_company(request):
             return uc.company, None
 
         if Company.objects.filter(id=parsed_id).exists():
+            logger.warning("Notification tenant access denied (user_id=%s requested_company_id=%s)", request.user.pk, parsed_id)
             return None, Response(
                 {"success": False, "error": "Permission denied: You do not belong to the requested company."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -78,6 +79,7 @@ def _resolve_authorized_company(request):
         .first()
     )
     if not uc:
+        logger.warning("Notification tenant access denied (user_id=%s reason=no_active_membership)", request.user.pk)
         return None, Response(
             {"success": False, "error": "No company associated with this account."},
             status=status.HTTP_400_BAD_REQUEST,
@@ -183,6 +185,7 @@ class NotificationMarkReadAPIView(APIView):
         if pk:
             updated = Notification.objects.filter(user=request.user, company=company, id=pk).update(is_read=True, read_at=now)
             if not updated:
+                logger.warning("Notification object access denied (user_id=%s company_id=%s notification_id=%s action=mark_read)", request.user.pk, company.pk, pk)
                 return Response({'error': 'Notification not found'}, status=status.HTTP_404_NOT_FOUND)
         else:
             Notification.objects.filter(user=request.user, company=company, is_read=False).update(is_read=True, read_at=now)
@@ -198,6 +201,7 @@ class NotificationLifecycleAPIView(APIView):
             return err_resp
         notification = Notification.objects.filter(pk=pk, user=request.user, company=company).first()
         if not notification:
+            logger.warning("Notification object access denied (user_id=%s company_id=%s notification_id=%s action=%s)", request.user.pk, company.pk, pk, action)
             return Response({'error': 'Notification not found'}, status=status.HTTP_404_NOT_FOUND)
         now = timezone.now()
         if action == 'resolve':

@@ -16,6 +16,26 @@ import { getDeviceCounterCode, setDeviceCounterCode } from '@/lib/sync/sequence-
 import ProformaDocumentSheet from '@/components/documents/ProformaDocumentSheet';
 import { BillingSettingsView } from '@/components/billing/BillingSettingsView';
 import GSTRegistrationsView from '@/components/settings/GSTRegistrationsView';
+import { FieldError, getFieldBorderClass } from '@/components/ui/FieldError';
+import { getStateByCode } from '@/utils/gstStates';
+import {
+  FORM_MAX_LENGTHS,
+  getFirstValidationError,
+  sanitizeDigitsInput,
+  sanitizeGstinInput,
+  sanitizeIfscInput,
+  sanitizePhoneInput,
+  validateBankAccountNumber,
+  validateEmail,
+  validateGSTIN,
+  validateIFSC,
+  validatePassword,
+  validatePhone,
+  validateStateCode,
+  validateTextField,
+  validateUPI,
+  validateWebsiteUrl,
+} from '@/lib/validation/form-validators';
 import {
   Users,
   ShieldCheck,
@@ -151,6 +171,12 @@ export default function SettingsPage() {
 
   const [mounted, setMounted] = useState<boolean>(false);
   const [otpCooldown, setOtpCooldown] = useState<number>(0);
+
+  // Validation Error States
+  const [userFormErrors, setUserFormErrors] = useState<Record<string, string | undefined>>({});
+  const [newCompErrors, setNewCompErrors] = useState<Record<string, string | undefined>>({});
+  const [firmErrors, setFirmErrors] = useState<Record<string, string | undefined>>({});
+  const [inviteEmailError, setInviteEmailError] = useState<string | undefined>();
 
   // Branding State
   const [accentColor, setAccentColor] = useState('#0f172a');
@@ -449,6 +475,21 @@ export default function SettingsPage() {
   // User Profile Update (Account Settings)
   const handleSaveUserProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const errs: Record<string, string | undefined> = {};
+    if (userPassword.trim()) {
+      const pwErr = validatePassword(userPassword, { required: true, minLength: 8 });
+      if (pwErr) errs.password = pwErr;
+      if (userPassword !== userConfirmPassword) {
+        errs.confirmPassword = "Passwords do not match.";
+      }
+    }
+    const firstErr = getFirstValidationError(errs);
+    if (firstErr) {
+      setUserFormErrors(errs);
+      toast.error("Invalid password details", firstErr);
+      return;
+    }
+    setUserFormErrors({});
     setSavingUser(true);
     try {
       const payload: any = {
@@ -480,10 +521,20 @@ export default function SettingsPage() {
   // Create New Company Handler
   const handleCreateCompany = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCompName.trim()) {
-      toast.error("Company Name is required");
+    const errs: Record<string, string | undefined> = {
+      name: validateTextField(newCompName, "Company / Firm Name", { required: true, maxLength: FORM_MAX_LENGTHS.name }),
+      gstin: validateGSTIN(newCompGstin, { stateCode: newCompStateCode }),
+      stateCode: validateStateCode(newCompStateCode),
+      phone: validatePhone(newCompPhone),
+      email: validateEmail(newCompEmail),
+    };
+    const firstErr = getFirstValidationError(errs);
+    if (firstErr) {
+      setNewCompErrors(errs);
+      toast.error("Please fix company details", firstErr);
       return;
     }
+    setNewCompErrors({});
     setCreatingCompany(true);
     try {
       const payload = {
@@ -525,6 +576,27 @@ export default function SettingsPage() {
   const saveCompanySettings = async () => {
     const comp = currentCompany;
     if (!comp?.id) return;
+    if (activeTab === 'firm-profile') {
+      const errs: Record<string, string | undefined> = {
+        name: validateTextField(name, "Firm Name", { required: true, maxLength: FORM_MAX_LENGTHS.name }),
+        gstin: validateGSTIN(gstin, { stateCode }),
+        stateCode: validateStateCode(stateCode),
+        email: validateEmail(email),
+        phone: validatePhone(phone),
+        website: validateWebsiteUrl(website),
+        proprietorPhone: validatePhone(proprietorPhone),
+        bankAccountNumber: validateBankAccountNumber(bankAccountNumber),
+        bankIfsc: validateIFSC(bankIfsc),
+        upiId: validateUPI(upiId),
+      };
+      const firstErr = getFirstValidationError(errs);
+      if (firstErr) {
+        setFirmErrors(errs);
+        toast.error("Please fix firm profile errors", firstErr);
+        return;
+      }
+      setFirmErrors({});
+    }
     setSaving(true);
     try {
       // 1. Update Settings & Document Branding
@@ -692,7 +764,14 @@ export default function SettingsPage() {
   const handleInviteMember = async (e: React.FormEvent) => {
     e.preventDefault();
     const compId = currentCompany?.id;
-    if (!inviteEmail.trim() || !compId) return;
+    const emailErr = validateEmail(inviteEmail, { required: true });
+    if (emailErr) {
+      setInviteEmailError(emailErr);
+      toast.error('Invalid email address', emailErr);
+      return;
+    }
+    if (!compId) return;
+    setInviteEmailError(undefined);
     setInviting(true);
     try {
       const res = await api.post(
@@ -1199,12 +1278,13 @@ export default function SettingsPage() {
                     </div>
                   </div>
 
-                  <form onSubmit={handleSaveUserProfile} className="space-y-5">
+                  <form onSubmit={handleSaveUserProfile} noValidate className="space-y-5">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-xs font-semibold text-muted-foreground mb-1">First Name</label>
                         <input
                           type="text"
+                          maxLength={100}
                           value={userFirstName}
                           onChange={(e) => setUserFirstName(e.target.value)}
                           placeholder="Your first name"
@@ -1215,6 +1295,7 @@ export default function SettingsPage() {
                         <label className="block text-xs font-semibold text-muted-foreground mb-1">Last Name</label>
                         <input
                           type="text"
+                          maxLength={100}
                           value={userLastName}
                           onChange={(e) => setUserLastName(e.target.value)}
                           placeholder="Your last name"
@@ -1252,20 +1333,30 @@ export default function SettingsPage() {
                           <input
                             type="password"
                             value={userPassword}
-                            onChange={(e) => setUserPassword(e.target.value)}
+                            onChange={(e) => {
+                              setUserPassword(e.target.value);
+                              if (userFormErrors.password) setUserFormErrors((p) => ({ ...p, password: e.target.value ? validatePassword(e.target.value, { minLength: 8 }) : undefined }));
+                            }}
                             placeholder="••••••••••••"
-                            className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary"
+                            aria-invalid={Boolean(userFormErrors.password)}
+                            className={`w-full bg-muted/30 border ${getFieldBorderClass(userFormErrors.password)} text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary`}
                           />
+                          <FieldError message={userFormErrors.password} />
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-muted-foreground mb-1">Confirm New Password</label>
                           <input
                             type="password"
                             value={userConfirmPassword}
-                            onChange={(e) => setUserConfirmPassword(e.target.value)}
+                            onChange={(e) => {
+                              setUserConfirmPassword(e.target.value);
+                              if (userFormErrors.confirmPassword) setUserFormErrors((p) => ({ ...p, confirmPassword: e.target.value !== userPassword ? 'Passwords do not match.' : undefined }));
+                            }}
                             placeholder="••••••••••••"
-                            className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary"
+                            aria-invalid={Boolean(userFormErrors.confirmPassword)}
+                            className={`w-full bg-muted/30 border ${getFieldBorderClass(userFormErrors.confirmPassword)} text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary`}
                           />
+                          <FieldError message={userFormErrors.confirmPassword} />
                         </div>
                       </div>
                     </div>
@@ -1427,58 +1518,105 @@ export default function SettingsPage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs font-semibold text-muted-foreground mb-1">Firm Name</label>
+                      <label className="block text-xs font-semibold text-muted-foreground mb-1">Firm Name *</label>
                       <input
                         type="text"
+                        maxLength={FORM_MAX_LENGTHS.name}
                         value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary"
+                        onChange={(e) => {
+                          setName(e.target.value);
+                          if (firmErrors.name) setFirmErrors((p) => ({ ...p, name: validateTextField(e.target.value, "Firm Name", { required: true, maxLength: FORM_MAX_LENGTHS.name }) }));
+                        }}
+                        onBlur={() => setFirmErrors((p) => ({ ...p, name: validateTextField(name, "Firm Name", { required: true, maxLength: FORM_MAX_LENGTHS.name }) }))}
+                        aria-invalid={Boolean(firmErrors.name)}
+                        className={`w-full bg-muted/30 border ${getFieldBorderClass(firmErrors.name)} text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary`}
                       />
+                      <FieldError message={firmErrors.name} />
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-muted-foreground mb-1">GSTIN</label>
                       <input
                         type="text"
+                        maxLength={FORM_MAX_LENGTHS.gstin}
                         value={gstin}
-                        onChange={(e) => setGstin(e.target.value.toUpperCase())}
-                        className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none uppercase font-mono focus:ring-1 focus:ring-primary"
+                        onChange={(e) => {
+                          const val = sanitizeGstinInput(e.target.value);
+                          setGstin(val);
+                          if (val.length >= 2 && !stateCode && getStateByCode(val.slice(0, 2))) {
+                            setStateCode(val.slice(0, 2));
+                          }
+                          if (firmErrors.gstin || val.length === 15 || val.length === 0) {
+                            setFirmErrors((p) => ({ ...p, gstin: validateGSTIN(val, { stateCode }) }));
+                          }
+                        }}
+                        onBlur={() => setFirmErrors((p) => ({ ...p, gstin: validateGSTIN(gstin, { stateCode }) }))}
+                        aria-invalid={Boolean(firmErrors.gstin)}
+                        className={`w-full bg-muted/30 border ${getFieldBorderClass(firmErrors.gstin)} text-foreground text-sm p-2.5 rounded-xl outline-none uppercase font-mono focus:ring-1 focus:ring-primary`}
                       />
+                      <FieldError message={firmErrors.gstin} />
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-muted-foreground mb-1">Email</label>
                       <input
                         type="email"
+                        maxLength={FORM_MAX_LENGTHS.email}
                         value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary"
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          if (firmErrors.email) setFirmErrors((p) => ({ ...p, email: validateEmail(e.target.value) }));
+                        }}
+                        onBlur={() => setFirmErrors((p) => ({ ...p, email: validateEmail(email) }))}
+                        aria-invalid={Boolean(firmErrors.email)}
+                        className={`w-full bg-muted/30 border ${getFieldBorderClass(firmErrors.email)} text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary`}
                       />
+                      <FieldError message={firmErrors.email} />
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-muted-foreground mb-1">Phone</label>
                       <input
                         type="tel"
+                        inputMode="tel"
+                        maxLength={FORM_MAX_LENGTHS.phone}
                         value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary"
+                        onChange={(e) => {
+                          const v = sanitizePhoneInput(e.target.value);
+                          setPhone(v);
+                          if (firmErrors.phone) setFirmErrors((p) => ({ ...p, phone: validatePhone(v) }));
+                        }}
+                        onBlur={() => setFirmErrors((p) => ({ ...p, phone: validatePhone(phone) }))}
+                        aria-invalid={Boolean(firmErrors.phone)}
+                        className={`w-full bg-muted/30 border ${getFieldBorderClass(firmErrors.phone)} text-foreground text-sm p-2.5 rounded-xl outline-none font-mono focus:ring-1 focus:ring-primary`}
                       />
+                      <FieldError message={firmErrors.phone} />
                     </div>
                     <div>
                       <StateSelect
                         value={stateCode}
-                        onChange={(code) => setStateCode(code)}
+                        onChange={(code) => {
+                          setStateCode(code);
+                          setFirmErrors((p) => ({ ...p, stateCode: validateStateCode(code), gstin: validateGSTIN(gstin, { stateCode: code }) }));
+                        }}
                         label="State / Union Territory"
                         placeholder="Search state by name or code (e.g. 09 / Uttar Pradesh)"
                       />
+                      <FieldError message={firmErrors.stateCode} />
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-muted-foreground mb-1">Company Website</label>
                       <input
                         type="text"
+                        maxLength={FORM_MAX_LENGTHS.website}
                         value={website}
-                        onChange={(e) => setWebsite(e.target.value)}
+                        onChange={(e) => {
+                          setWebsite(e.target.value);
+                          if (firmErrors.website) setFirmErrors((p) => ({ ...p, website: validateWebsiteUrl(e.target.value) }));
+                        }}
+                        onBlur={() => setFirmErrors((p) => ({ ...p, website: validateWebsiteUrl(website) }))}
+                        aria-invalid={Boolean(firmErrors.website)}
                         placeholder="e.g. https://www.yourcompany.com"
-                        className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary"
+                        className={`w-full bg-muted/30 border ${getFieldBorderClass(firmErrors.website)} text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary`}
                       />
+                      <FieldError message={firmErrors.website} />
                     </div>
                     <div className="sm:col-span-2">
                       <label className="block text-xs font-semibold text-muted-foreground mb-1">Full Billing Address</label>
@@ -1530,14 +1668,23 @@ export default function SettingsPage() {
                         </label>
                         <input
                           type="tel"
+                          inputMode="tel"
+                          maxLength={FORM_MAX_LENGTHS.phone}
                           placeholder="e.g. +91 98765 43210"
                           value={proprietorPhone}
-                          onChange={(e) => setProprietorPhone(e.target.value)}
-                          className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary"
+                          onChange={(e) => {
+                            const v = sanitizePhoneInput(e.target.value);
+                            setProprietorPhone(v);
+                            if (firmErrors.proprietorPhone) setFirmErrors((p) => ({ ...p, proprietorPhone: validatePhone(v) }));
+                          }}
+                          onBlur={() => setFirmErrors((p) => ({ ...p, proprietorPhone: validatePhone(proprietorPhone) }))}
+                          aria-invalid={Boolean(firmErrors.proprietorPhone)}
+                          className={`w-full bg-muted/30 border ${getFieldBorderClass(firmErrors.proprietorPhone)} text-foreground text-sm p-2.5 rounded-xl outline-none font-mono focus:ring-1 focus:ring-primary`}
                         />
                         <p className="text-[11px] text-muted-foreground mt-1">
                           Seller contact number displayed on invoice header.
                         </p>
+                        <FieldError message={firmErrors.proprietorPhone} />
                       </div>
                     </div>
                   </div>
@@ -1585,19 +1732,36 @@ export default function SettingsPage() {
                         <label className="block text-xs text-muted-foreground mb-1">Account Number</label>
                         <input
                           type="text"
+                          inputMode="numeric"
+                          maxLength={FORM_MAX_LENGTHS.bankAccount}
                           value={bankAccountNumber}
-                          onChange={(e) => setBankAccountNumber(e.target.value)}
-                          className="w-full bg-muted/30 border border-input text-foreground text-xs p-2.5 rounded-xl outline-none font-mono"
+                          onChange={(e) => {
+                            const v = sanitizeDigitsInput(e.target.value, FORM_MAX_LENGTHS.bankAccount);
+                            setBankAccountNumber(v);
+                            if (firmErrors.bankAccountNumber) setFirmErrors((p) => ({ ...p, bankAccountNumber: validateBankAccountNumber(v) }));
+                          }}
+                          onBlur={() => setFirmErrors((p) => ({ ...p, bankAccountNumber: validateBankAccountNumber(bankAccountNumber) }))}
+                          aria-invalid={Boolean(firmErrors.bankAccountNumber)}
+                          className={`w-full bg-muted/30 border ${getFieldBorderClass(firmErrors.bankAccountNumber)} text-foreground text-xs p-2.5 rounded-xl outline-none font-mono`}
                         />
+                        <FieldError message={firmErrors.bankAccountNumber} />
                       </div>
                       <div>
                         <label className="block text-xs text-muted-foreground mb-1">IFSC Code</label>
                         <input
                           type="text"
+                          maxLength={FORM_MAX_LENGTHS.ifsc}
                           value={bankIfsc}
-                          onChange={(e) => setBankIfsc(e.target.value.toUpperCase())}
-                          className="w-full bg-muted/30 border border-input text-foreground text-xs p-2.5 rounded-xl outline-none uppercase font-mono"
+                          onChange={(e) => {
+                            const v = sanitizeIfscInput(e.target.value);
+                            setBankIfsc(v);
+                            if (firmErrors.bankIfsc) setFirmErrors((p) => ({ ...p, bankIfsc: validateIFSC(v) }));
+                          }}
+                          onBlur={() => setFirmErrors((p) => ({ ...p, bankIfsc: validateIFSC(bankIfsc) }))}
+                          aria-invalid={Boolean(firmErrors.bankIfsc)}
+                          className={`w-full bg-muted/30 border ${getFieldBorderClass(firmErrors.bankIfsc)} text-foreground text-xs p-2.5 rounded-xl outline-none uppercase font-mono`}
                         />
+                        <FieldError message={firmErrors.bankIfsc} />
                       </div>
                       <div>
                         <label className="block text-xs text-muted-foreground mb-1">Branch Name</label>
@@ -1612,11 +1776,18 @@ export default function SettingsPage() {
                         <label className="block text-xs text-muted-foreground mb-1">UPI ID / VPA (For Dynamic QR Code)</label>
                         <input
                           type="text"
+                          maxLength={FORM_MAX_LENGTHS.upiId}
                           value={upiId}
-                          onChange={(e) => setUpiId(e.target.value)}
+                          onChange={(e) => {
+                            setUpiId(e.target.value);
+                            if (firmErrors.upiId) setFirmErrors((p) => ({ ...p, upiId: validateUPI(e.target.value) }));
+                          }}
+                          onBlur={() => setFirmErrors((p) => ({ ...p, upiId: validateUPI(upiId) }))}
+                          aria-invalid={Boolean(firmErrors.upiId)}
                           placeholder="e.g. business@okhdfcbank"
-                          className="w-full bg-muted/30 border border-input text-foreground text-xs p-2.5 rounded-xl outline-none font-mono"
+                          className={`w-full bg-muted/30 border ${getFieldBorderClass(firmErrors.upiId)} text-foreground text-xs p-2.5 rounded-xl outline-none font-mono`}
                         />
+                        <FieldError message={firmErrors.upiId} />
                       </div>
                     </div>
                   </div>
@@ -2883,7 +3054,7 @@ export default function SettingsPage() {
               </button>
             </div>
 
-            <form onSubmit={handleCreateCompany} className="p-5 space-y-4">
+            <form onSubmit={handleCreateCompany} noValidate className="p-5 space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-foreground mb-1">
                   Company / Firm Name <span className="text-rose-500">*</span>
@@ -2891,11 +3062,18 @@ export default function SettingsPage() {
                 <input
                   type="text"
                   required
+                  maxLength={FORM_MAX_LENGTHS.name}
                   placeholder="e.g. Annapurna Rubber Products"
                   value={newCompName}
-                  onChange={(e) => setNewCompName(e.target.value)}
-                  className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary"
+                  onChange={(e) => {
+                    setNewCompName(e.target.value);
+                    if (newCompErrors.name) setNewCompErrors((p) => ({ ...p, name: validateTextField(e.target.value, "Company / Firm Name", { required: true, maxLength: FORM_MAX_LENGTHS.name }) }));
+                  }}
+                  onBlur={() => setNewCompErrors((p) => ({ ...p, name: validateTextField(newCompName, "Company / Firm Name", { required: true, maxLength: FORM_MAX_LENGTHS.name }) }))}
+                  aria-invalid={Boolean(newCompErrors.name)}
+                  className={`w-full bg-muted/30 border ${getFieldBorderClass(newCompErrors.name)} text-foreground text-sm p-2.5 rounded-xl outline-none focus:ring-1 focus:ring-primary`}
                 />
+                <FieldError message={newCompErrors.name} />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2903,25 +3081,36 @@ export default function SettingsPage() {
                   <label className="block text-xs font-semibold text-muted-foreground mb-1">GSTIN (Optional)</label>
                   <input
                     type="text"
+                    maxLength={FORM_MAX_LENGTHS.gstin}
                     placeholder="e.g. 09CIFPS1329P2ZL"
                     value={newCompGstin}
                     onChange={(e) => {
-                      const val = e.target.value.toUpperCase();
+                      const val = sanitizeGstinInput(e.target.value);
                       setNewCompGstin(val);
-                      if (val.length >= 2 && !newCompStateCode) {
+                      if (val.length >= 2 && !newCompStateCode && getStateByCode(val.slice(0, 2))) {
                         setNewCompStateCode(val.slice(0, 2));
                       }
+                      if (newCompErrors.gstin || val.length === 15 || val.length === 0) {
+                        setNewCompErrors((p) => ({ ...p, gstin: validateGSTIN(val, { stateCode: newCompStateCode }) }));
+                      }
                     }}
-                    className="w-full bg-muted/30 border border-input text-foreground text-xs p-2.5 rounded-xl font-mono uppercase"
+                    onBlur={() => setNewCompErrors((p) => ({ ...p, gstin: validateGSTIN(newCompGstin, { stateCode: newCompStateCode }) }))}
+                    aria-invalid={Boolean(newCompErrors.gstin)}
+                    className={`w-full bg-muted/30 border ${getFieldBorderClass(newCompErrors.gstin)} text-foreground text-xs p-2.5 rounded-xl font-mono uppercase`}
                   />
+                  <FieldError message={newCompErrors.gstin} />
                 </div>
                 <div>
                   <StateSelect
                     value={newCompStateCode}
-                    onChange={(code) => setNewCompStateCode(code)}
+                    onChange={(code) => {
+                      setNewCompStateCode(code);
+                      setNewCompErrors((p) => ({ ...p, stateCode: validateStateCode(code), gstin: validateGSTIN(newCompGstin, { stateCode: code }) }));
+                    }}
                     label="State / Union Territory"
                     placeholder="Select State"
                   />
+                  <FieldError message={newCompErrors.stateCode} />
                 </div>
               </div>
 
@@ -2930,16 +3119,26 @@ export default function SettingsPage() {
                   <label className="block text-xs font-semibold text-muted-foreground mb-1">Phone Number</label>
                   <input
                     type="tel"
+                    inputMode="tel"
+                    maxLength={FORM_MAX_LENGTHS.phone}
                     placeholder="e.g. 9876543210"
                     value={newCompPhone}
-                    onChange={(e) => setNewCompPhone(e.target.value)}
-                    className="w-full bg-muted/30 border border-input text-foreground text-xs p-2.5 rounded-xl outline-none"
+                    onChange={(e) => {
+                      const v = sanitizePhoneInput(e.target.value);
+                      setNewCompPhone(v);
+                      if (newCompErrors.phone) setNewCompErrors((p) => ({ ...p, phone: validatePhone(v) }));
+                    }}
+                    onBlur={() => setNewCompErrors((p) => ({ ...p, phone: validatePhone(newCompPhone) }))}
+                    aria-invalid={Boolean(newCompErrors.phone)}
+                    className={`w-full bg-muted/30 border ${getFieldBorderClass(newCompErrors.phone)} text-foreground text-xs p-2.5 rounded-xl outline-none font-mono`}
                   />
+                  <FieldError message={newCompErrors.phone} />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-muted-foreground mb-1">Proprietor Name</label>
                   <input
                     type="text"
+                    maxLength={FORM_MAX_LENGTHS.name}
                     placeholder="e.g. Ranjana Shukla"
                     value={newCompProprietor}
                     onChange={(e) => setNewCompProprietor(e.target.value)}
@@ -2994,17 +3193,24 @@ export default function SettingsPage() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleInviteMember} className="p-5 space-y-4">
+            <form onSubmit={handleInviteMember} noValidate className="p-5 space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-foreground mb-1">Email Address</label>
                 <input
                   type="email"
                   required
+                  maxLength={FORM_MAX_LENGTHS.email}
                   placeholder="colleague@yourcompany.com"
                   value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  className="w-full bg-muted/30 border border-input text-foreground text-sm p-2.5 rounded-xl outline-none"
+                  onChange={(e) => {
+                    setInviteEmail(e.target.value);
+                    if (inviteEmailError) setInviteEmailError(validateEmail(e.target.value, { required: true }));
+                  }}
+                  onBlur={() => setInviteEmailError(validateEmail(inviteEmail, { required: true }))}
+                  aria-invalid={Boolean(inviteEmailError)}
+                  className={`w-full bg-muted/30 border ${getFieldBorderClass(inviteEmailError)} text-foreground text-sm p-2.5 rounded-xl outline-none`}
                 />
+                <FieldError message={inviteEmailError} />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-foreground mb-1">Role & Access Level</label>

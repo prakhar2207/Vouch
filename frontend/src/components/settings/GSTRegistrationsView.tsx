@@ -18,6 +18,18 @@ import {
 import { gstApi, GSTRegistration } from "@/lib/api/gst";
 import { useToast } from "@/context/ToastContext";
 import StateSelect from "@/components/StateSelect";
+import { FieldError, getFieldBorderClass } from "@/components/ui/FieldError";
+import { getStateByCode } from "@/utils/gstStates";
+import {
+  FORM_MAX_LENGTHS,
+  getFirstValidationError,
+  sanitizeDigitsInput,
+  sanitizeGstinInput,
+  validateGSTIN,
+  validatePincode,
+  validateStateCode,
+  validateTextField,
+} from "@/lib/validation/form-validators";
 
 interface Props {
   companyId: string;
@@ -47,6 +59,7 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
   const [verifying, setVerifying] = useState(false);
   const [verifiedDetails, setVerifiedDetails] = useState<any>(null);
   const [saving, setSaving] = useState(false);
+  const [formErrors, setFormErrors] = useState<Record<string, string | undefined>>({});
 
   // Single record verifying action
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
@@ -69,6 +82,7 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
   }, [fetchRegistrations]);
 
   const handleOpenAddModal = () => {
+    setFormErrors({});
     setEditingReg(null);
     setInputGstin("");
     setInputStateCode("");
@@ -83,6 +97,7 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
   };
 
   const handleOpenEditModal = (reg: GSTRegistration) => {
+    setFormErrors({});
     setEditingReg(reg);
     setInputGstin(reg.gstin);
     setInputStateCode(reg.state_code);
@@ -97,9 +112,11 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
   };
 
   const handleVerifyInModal = async () => {
-    const clean = inputGstin.trim().toUpperCase();
-    if (clean.length !== 15) {
-      toast.warning("GSTIN must be 15 alphanumeric characters.");
+    const clean = sanitizeGstinInput(inputGstin);
+    const gstErr = validateGSTIN(clean, { required: true, stateCode: inputStateCode });
+    if (gstErr) {
+      setFormErrors((p) => ({ ...p, gstin: gstErr }));
+      toast.warning(gstErr);
       return;
     }
 
@@ -134,11 +151,20 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
 
   const handleSaveRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = inputGstin.trim().toUpperCase();
-    if (clean.length !== 15) {
-      toast.warning("GSTIN must be 15 alphanumeric characters.");
+    const clean = sanitizeGstinInput(inputGstin);
+    const errs: Record<string, string | undefined> = {
+      gstin: validateGSTIN(clean, { required: true, stateCode: inputStateCode }),
+      legalName: validateTextField(inputLegalName, "Legal business name", { required: true, maxLength: FORM_MAX_LENGTHS.name }),
+      stateCode: validateStateCode(inputStateCode, { required: true }),
+      pincode: validatePincode(inputPincode),
+    };
+    const firstErr = getFirstValidationError(errs);
+    if (firstErr) {
+      setFormErrors(errs);
+      toast.warning("Please fix validation errors", firstErr);
       return;
     }
+    setFormErrors({});
 
     if (!editingReg && !verifiedDetails) {
       const confirmed = window.confirm(
@@ -390,7 +416,7 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
               </div>
             </div>
 
-            <form onSubmit={handleSaveRegistration} className="space-y-4 text-xs">
+            <form onSubmit={handleSaveRegistration} noValidate className="space-y-4 text-xs">
               {/* GSTIN Input with Verify Button */}
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
@@ -399,19 +425,21 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    maxLength={15}
+                    maxLength={FORM_MAX_LENGTHS.gstin}
                     placeholder="e.g. 27AADCB2230M1ZT"
                     value={inputGstin}
                     onChange={(e) => {
-                      const val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+                      const val = sanitizeGstinInput(e.target.value);
                       setInputGstin(val);
-                      if (val.length >= 2 && !inputStateCode) {
+                      if (val.length >= 2 && !inputStateCode && getStateByCode(val.slice(0, 2))) {
                         setInputStateCode(val.slice(0, 2));
                       }
+                      if (formErrors.gstin) setFormErrors((p) => ({ ...p, gstin: validateGSTIN(val, { required: true, stateCode: inputStateCode }) }));
                     }}
                     disabled={!!editingReg}
                     required
-                    className="flex-1 bg-muted/30 border border-input rounded-xl px-3 py-2 font-mono uppercase text-foreground outline-none focus:ring-2 focus:ring-primary disabled:opacity-60"
+                    aria-invalid={Boolean(formErrors.gstin)}
+                    className={`flex-1 bg-muted/30 border ${getFieldBorderClass(formErrors.gstin)} rounded-xl px-3 py-2 font-mono uppercase text-foreground outline-none focus:ring-2 focus:ring-primary disabled:opacity-60`}
                   />
                   {!editingReg && (
                     <button
@@ -425,6 +453,7 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
                     </button>
                   )}
                 </div>
+                <FieldError message={formErrors.gstin} />
               </div>
 
               {/* Verified Details Card (if returned) */}
@@ -461,11 +490,18 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
                 <input
                   type="text"
                   required
+                  maxLength={FORM_MAX_LENGTHS.name}
                   value={inputLegalName}
-                  onChange={(e) => setInputLegalName(e.target.value)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setInputLegalName(v);
+                    if (formErrors.legalName) setFormErrors((p) => ({ ...p, legalName: validateTextField(v, "Legal business name", { required: true, maxLength: FORM_MAX_LENGTHS.name }) }));
+                  }}
+                  aria-invalid={Boolean(formErrors.legalName)}
                   placeholder="Legal name on GST Portal"
-                  className="w-full bg-muted/30 border border-input rounded-xl px-3 py-2 text-foreground outline-none focus:ring-2 focus:ring-primary"
+                  className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.legalName)} rounded-xl px-3 py-2 text-foreground outline-none focus:ring-2 focus:ring-primary`}
                 />
+                <FieldError message={formErrors.legalName} />
               </div>
 
               {/* Trade Name */}
@@ -487,9 +523,17 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
                 <div>
                   <StateSelect
                     value={inputStateCode}
-                    onChange={(code) => setInputStateCode(code)}
-                    label="State / UT"
+                    onChange={(code) => {
+                      setInputStateCode(code);
+                      setFormErrors((p) => ({
+                        ...p,
+                        stateCode: validateStateCode(code, { required: true }),
+                        gstin: validateGSTIN(inputGstin, { required: true, stateCode: code }),
+                      }));
+                    }}
+                    label="State / UT *"
                   />
+                  <FieldError message={formErrors.stateCode} />
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
@@ -497,12 +541,20 @@ export default function GSTRegistrationsView({ companyId, companyName }: Props) 
                   </label>
                   <input
                     type="text"
-                    maxLength={6}
+                    inputMode="numeric"
+                    maxLength={FORM_MAX_LENGTHS.pincode}
                     value={inputPincode}
-                    onChange={(e) => setInputPincode(e.target.value)}
+                    onChange={(e) => {
+                      const v = sanitizeDigitsInput(e.target.value, FORM_MAX_LENGTHS.pincode);
+                      setInputPincode(v);
+                      if (formErrors.pincode) setFormErrors((p) => ({ ...p, pincode: validatePincode(v) }));
+                    }}
+                    onBlur={() => setFormErrors((p) => ({ ...p, pincode: validatePincode(inputPincode) }))}
+                    aria-invalid={Boolean(formErrors.pincode)}
                     placeholder="e.g. 400001"
-                    className="w-full bg-muted/30 border border-input rounded-xl px-3 py-2 text-foreground outline-none focus:ring-2 focus:ring-primary"
+                    className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.pincode)} rounded-xl px-3 py-2 text-foreground outline-none focus:ring-2 focus:ring-primary font-mono`}
                   />
+                  <FieldError message={formErrors.pincode} />
                 </div>
               </div>
 

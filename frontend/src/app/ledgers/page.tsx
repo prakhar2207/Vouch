@@ -40,6 +40,16 @@ import { ledgersRepository } from '@/lib/data';
 import { offlineDb, SyncedLedger } from '@/lib/db/offlineDb';
 import { PeriodPreset, computePeriodDateRange, formatFriendlyDate } from '@/utils/periodRanges';
 import { gstApi } from '@/lib/api/gst';
+import { FieldError, getFieldBorderClass } from '@/components/ui/FieldError';
+import { getStateByCode } from '@/utils/gstStates';
+import {
+  FORM_MAX_LENGTHS,
+  PartyFormErrors,
+  getFirstValidationError,
+  sanitizeGstinInput,
+  sanitizePhoneInput,
+  validatePartyForm,
+} from '@/lib/validation/form-validators';
 
 interface LedgerItem {
   id: string;
@@ -363,6 +373,7 @@ export default function LedgersPage() {
   };
 
   const handleOpenAddModal = () => {
+    setFormErrors({});
     setFormData({
       name: '',
       group_id: groups[0]?.id || '',
@@ -382,7 +393,30 @@ export default function LedgersPage() {
     setIsAddModalOpen(true);
   };
 
+  const [formErrors, setFormErrors] = useState<PartyFormErrors>({});
+
+  const buildLedgerValidationInput = (override = formData) => ({
+    name: override.name,
+    nameLabel: 'Account head name',
+    gstin: override.gstin,
+    state_code: override.state_code,
+    phone: override.phone,
+    email: override.email,
+    address: override.address,
+    discount_percent: override.discount_percent,
+    opening_balance: override.opening_balance,
+  });
+
+  const validateSingleLedgerField = (field: keyof PartyFormErrors, nextData = formData) => {
+    const errs = validatePartyForm(buildLedgerValidationInput(nextData));
+    setFormErrors((prev) => ({
+      ...prev,
+      [field]: errs[field],
+    }));
+  };
+
   const handleOpenEditModal = (ledger: LedgerItem) => {
+    setFormErrors({});
     setEditingLedger(ledger);
     setFormData({
       name: ledger.name || '',
@@ -404,10 +438,13 @@ export default function LedgersPage() {
 
   const handleCreateLedger = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.name.trim()) {
-      toast.error('Name required', 'Please provide an account head name.');
+    const errs = validatePartyForm(buildLedgerValidationInput());
+    if (Object.keys(errs).length > 0) {
+      setFormErrors(errs);
+      toast.error('Please fix form validation errors', getFirstValidationError(errs) || 'Check highlighted fields.');
       return;
     }
+    setFormErrors({});
     setIsSubmitting(true);
     try {
       const token = getAccessToken();
@@ -445,6 +482,13 @@ export default function LedgersPage() {
   const handleUpdateLedger = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingLedger) return;
+    const errs = validatePartyForm(buildLedgerValidationInput());
+    if (Object.keys(errs).length > 0) {
+      setFormErrors(errs);
+      toast.error('Please fix form validation errors', getFirstValidationError(errs) || 'Check highlighted fields.');
+      return;
+    }
+    setFormErrors({});
     setIsSubmitting(true);
     try {
       const token = getAccessToken();
@@ -1327,18 +1371,26 @@ export default function LedgersPage() {
                 </button>
               </div>
 
-              <form onSubmit={handleCreateLedger} className="space-y-4 text-xs">
+              <form onSubmit={handleCreateLedger} noValidate className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="sm:col-span-2">
                     <label className="block text-muted-foreground font-medium mb-1">Account Head Name *</label>
                     <input
                       required
                       type="text"
+                      maxLength={FORM_MAX_LENGTHS.name}
                       value={formData.name}
-                      onChange={e => setFormData({ ...formData, name: e.target.value })}
+                      onChange={e => {
+                        const next = { ...formData, name: e.target.value };
+                        setFormData(next);
+                        if (formErrors.name) validateSingleLedgerField('name', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('name')}
+                      aria-invalid={Boolean(formErrors.name)}
                       placeholder="e.g. HDFC Bank Ltd, Freight Inward, Ramesh & Co"
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.name)} text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.name} />
                   </div>
 
                   <div>
@@ -1383,12 +1435,20 @@ export default function LedgersPage() {
                     <label className="block text-muted-foreground font-medium mb-1">Opening Balance (₹)</label>
                     <input
                       type="number"
+                      min="0"
                       step="0.01"
                       value={formData.opening_balance}
-                      onChange={e => setFormData({ ...formData, opening_balance: e.target.value })}
+                      onChange={e => {
+                        const next = { ...formData, opening_balance: e.target.value };
+                        setFormData(next);
+                        if (formErrors.opening_balance) validateSingleLedgerField('opening_balance', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('opening_balance')}
+                      aria-invalid={Boolean(formErrors.opening_balance)}
                       placeholder="0.00"
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.opening_balance)} text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.opening_balance} />
                   </div>
 
                   <div>
@@ -1407,56 +1467,100 @@ export default function LedgersPage() {
                     <label className="block text-muted-foreground font-medium mb-1">GSTIN (Optional)</label>
                     <input
                       type="text"
+                      maxLength={FORM_MAX_LENGTHS.gstin}
                       value={formData.gstin}
-                      onChange={e => setFormData({ ...formData, gstin: e.target.value.toUpperCase() })}
-                      placeholder="27AAAAA0000A1Z5"
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs font-mono uppercase focus:ring-2 focus:ring-primary/40 outline-none"
+                      onChange={e => {
+                        const val = sanitizeGstinInput(e.target.value);
+                        const derivedState = val.length >= 2 && getStateByCode(val.slice(0, 2)) ? val.slice(0, 2) : '';
+                        const next = { ...formData, gstin: val, state_code: !formData.state_code && derivedState ? derivedState : formData.state_code };
+                        setFormData(next);
+                        if (formErrors.gstin || val.length === 15 || val.length === 0) validateSingleLedgerField('gstin', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('gstin')}
+                      aria-invalid={Boolean(formErrors.gstin)}
+                      placeholder="27AADCB2230M1ZT"
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.gstin)} text-foreground p-2.5 rounded-lg text-xs font-mono uppercase focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.gstin} />
                   </div>
 
                   <div>
                     <label className="block text-muted-foreground font-medium mb-1">Default Discount %</label>
                     <input
                       type="number"
+                      min="0"
+                      max="100"
                       step="0.01"
                       value={formData.discount_percent}
-                      onChange={e => setFormData({ ...formData, discount_percent: e.target.value })}
+                      onChange={e => {
+                        const next = { ...formData, discount_percent: e.target.value };
+                        setFormData(next);
+                        if (formErrors.discount_percent) validateSingleLedgerField('discount_percent', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('discount_percent')}
+                      aria-invalid={Boolean(formErrors.discount_percent)}
                       placeholder="0.00"
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.discount_percent)} text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.discount_percent} />
                   </div>
 
                   <div>
                     <label className="block text-muted-foreground font-medium mb-1">Phone / Mobile</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="tel"
+                      maxLength={FORM_MAX_LENGTHS.phone}
                       value={formData.phone}
-                      onChange={e => setFormData({ ...formData, phone: e.target.value })}
+                      onChange={e => {
+                        const next = { ...formData, phone: sanitizePhoneInput(e.target.value) };
+                        setFormData(next);
+                        if (formErrors.phone) validateSingleLedgerField('phone', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('phone')}
+                      aria-invalid={Boolean(formErrors.phone)}
                       placeholder="e.g. 9876543210"
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.phone)} text-foreground p-2.5 rounded-lg text-xs font-mono focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.phone} />
                   </div>
 
                   <div>
                     <label className="block text-muted-foreground font-medium mb-1">Email</label>
                     <input
                       type="email"
+                      maxLength={FORM_MAX_LENGTHS.email}
                       value={formData.email}
-                      onChange={e => setFormData({ ...formData, email: e.target.value })}
+                      onChange={e => {
+                        const next = { ...formData, email: e.target.value };
+                        setFormData(next);
+                        if (formErrors.email) validateSingleLedgerField('email', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('email')}
+                      aria-invalid={Boolean(formErrors.email)}
                       placeholder="account@company.com"
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.email)} text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.email} />
                   </div>
 
                   <div className="sm:col-span-2">
                     <label className="block text-muted-foreground font-medium mb-1">Address</label>
                     <textarea
                       rows={2}
+                      maxLength={FORM_MAX_LENGTHS.address}
                       value={formData.address}
-                      onChange={e => setFormData({ ...formData, address: e.target.value })}
+                      onChange={e => {
+                        const next = { ...formData, address: e.target.value };
+                        setFormData(next);
+                        if (formErrors.address) validateSingleLedgerField('address', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('address')}
+                      aria-invalid={Boolean(formErrors.address)}
                       placeholder="Street, City, State, PIN"
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.address)} text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.address} />
                   </div>
                 </div>
 
@@ -1498,17 +1602,25 @@ export default function LedgersPage() {
                 </button>
               </div>
 
-              <form onSubmit={handleUpdateLedger} className="space-y-4 text-xs">
+              <form onSubmit={handleUpdateLedger} noValidate className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="sm:col-span-2">
                     <label className="block text-muted-foreground font-medium mb-1">Account Head Name *</label>
                     <input
                       required
                       type="text"
+                      maxLength={FORM_MAX_LENGTHS.name}
                       value={formData.name}
-                      onChange={e => setFormData({ ...formData, name: e.target.value })}
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      onChange={e => {
+                        const next = { ...formData, name: e.target.value };
+                        setFormData(next);
+                        if (formErrors.name) validateSingleLedgerField('name', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('name')}
+                      aria-invalid={Boolean(formErrors.name)}
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.name)} text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.name} />
                   </div>
 
                   <div>
@@ -1546,42 +1658,78 @@ export default function LedgersPage() {
                     <label className="block text-muted-foreground font-medium mb-1">Opening Balance (₹)</label>
                     <input
                       type="number"
+                      min="0"
                       step="0.01"
                       value={formData.opening_balance}
-                      onChange={e => setFormData({ ...formData, opening_balance: e.target.value })}
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      onChange={e => {
+                        const next = { ...formData, opening_balance: e.target.value };
+                        setFormData(next);
+                        if (formErrors.opening_balance) validateSingleLedgerField('opening_balance', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('opening_balance')}
+                      aria-invalid={Boolean(formErrors.opening_balance)}
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.opening_balance)} text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.opening_balance} />
                   </div>
 
                   <div>
                     <label className="block text-muted-foreground font-medium mb-1">Default Discount %</label>
                     <input
                       type="number"
+                      min="0"
+                      max="100"
                       step="0.01"
                       value={formData.discount_percent}
-                      onChange={e => setFormData({ ...formData, discount_percent: e.target.value })}
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      onChange={e => {
+                        const next = { ...formData, discount_percent: e.target.value };
+                        setFormData(next);
+                        if (formErrors.discount_percent) validateSingleLedgerField('discount_percent', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('discount_percent')}
+                      aria-invalid={Boolean(formErrors.discount_percent)}
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.discount_percent)} text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.discount_percent} />
                   </div>
 
                   <div>
                     <label className="block text-muted-foreground font-medium mb-1">GSTIN</label>
                     <input
                       type="text"
+                      maxLength={FORM_MAX_LENGTHS.gstin}
                       value={formData.gstin}
-                      onChange={e => setFormData({ ...formData, gstin: e.target.value.toUpperCase() })}
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs font-mono uppercase focus:ring-2 focus:ring-primary/40 outline-none"
+                      onChange={e => {
+                        const val = sanitizeGstinInput(e.target.value);
+                        const derivedState = val.length >= 2 && getStateByCode(val.slice(0, 2)) ? val.slice(0, 2) : '';
+                        const next = { ...formData, gstin: val, state_code: !formData.state_code && derivedState ? derivedState : formData.state_code };
+                        setFormData(next);
+                        if (formErrors.gstin || val.length === 15 || val.length === 0) validateSingleLedgerField('gstin', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('gstin')}
+                      aria-invalid={Boolean(formErrors.gstin)}
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.gstin)} text-foreground p-2.5 rounded-lg text-xs font-mono uppercase focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.gstin} />
                   </div>
 
                   <div>
                     <label className="block text-muted-foreground font-medium mb-1">Phone</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="tel"
+                      maxLength={FORM_MAX_LENGTHS.phone}
                       value={formData.phone}
-                      onChange={e => setFormData({ ...formData, phone: e.target.value })}
-                      className="w-full bg-muted/30 border border-border/60 text-foreground p-2.5 rounded-lg text-xs focus:ring-2 focus:ring-primary/40 outline-none"
+                      onChange={e => {
+                        const next = { ...formData, phone: sanitizePhoneInput(e.target.value) };
+                        setFormData(next);
+                        if (formErrors.phone) validateSingleLedgerField('phone', next);
+                      }}
+                      onBlur={() => validateSingleLedgerField('phone')}
+                      aria-invalid={Boolean(formErrors.phone)}
+                      className={`w-full bg-muted/30 border ${getFieldBorderClass(formErrors.phone)} text-foreground p-2.5 rounded-lg text-xs font-mono focus:ring-2 focus:ring-primary/40 outline-none`}
                     />
+                    <FieldError message={formErrors.phone} />
                   </div>
 
                   <div className="sm:col-span-2 flex items-center gap-2 pt-2">

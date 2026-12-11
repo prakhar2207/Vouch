@@ -17,6 +17,8 @@ class NotificationService:
         severity="info", category="general", related_object_type="", related_object_id="", metadata=None,
     ):
         """Persist an in-app alert first, deduplicate by event identity, then queue optional push."""
+        if event_key and company is None:
+            raise ValueError("Deduplicated notifications require a company tenant.")
         if link is not None and (not isinstance(link, str) or not link.startswith("/") or link.startswith("//") or "\\" in link):
             link = "/dashboard"
         if severity not in dict(Notification.SEVERITY_CHOICES):
@@ -48,8 +50,12 @@ class NotificationService:
                     if getattr(notification, field) != value:
                         setattr(notification, field, value)
                 notification.save(update_fields=["title", "message", "link", "severity", "category", "metadata"])
+            logger.info("Notification %s (notification_id=%s user_id=%s company_id=%s event_type=%s)",
+                        "created" if created else "deduplicated", notification.pk, user.pk, company.pk, event_type)
         else:
             notification = Notification.objects.create(user=user, **fields)
+            logger.info("Notification created (notification_id=%s user_id=%s company_id=%s event_type=%s)",
+                        notification.pk, user.pk, company.pk if company else None, event_type)
 
         if notification.push_status in ("pending", "retry_pending"):
             def enqueue():

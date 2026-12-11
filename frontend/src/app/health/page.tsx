@@ -127,19 +127,27 @@ export default function HealthPage() {
   const [loadingPreview, setLoadingPreview] = useState<boolean>(false);
   const [executingFix, setExecutingFix] = useState<boolean>(false);
   const healthAbortRef = useRef<AbortController | null>(null);
+  const requestGeneration = useRef(0);
 
   useEffect(() => {
+    const generation = ++requestGeneration.current;
     if (!isAuthenticated()) {
       router.push("/login");
       return;
     }
     // Never show the prior tenant's report while the newly selected company loads.
     setReport(null);
+    setError(null);
+    setDiagnosticResult(null);
+    setPreviewData(null);
+    setPreviewFinding(null);
+    setIsDiagnosticOpen(false);
     setCompanyId(activeCompanyId || "");
     setLoading(true);
     healthAbortRef.current?.abort();
-    initializeData();
+    initializeData(generation);
     return () => {
+      requestGeneration.current++;
       healthAbortRef.current?.abort();
     };
   }, [router, activeCompanyId]);
@@ -150,7 +158,7 @@ export default function HealthPage() {
     };
   };
 
-  const initializeData = async () => {
+  const initializeData = async (generation = requestGeneration.current) => {
     setLoading(true);
     setError(null);
     try {
@@ -164,22 +172,25 @@ export default function HealthPage() {
         cid = list[0]?.id;
       }
       if (!cid) {
+        if (generation !== requestGeneration.current) return;
         setError("No active company found. Please create or select a company first.");
         setLoading(false);
         return;
       }
+      if (generation !== requestGeneration.current) return;
       setCompanyId(cid);
-      await fetchHealthReport(cid);
+      await fetchHealthReport(cid, generation);
     } catch (err: any) {
+      if (generation !== requestGeneration.current) return;
       if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") return;
       console.error(err);
       setError(err.response?.data?.error || err.response?.data?.detail || err.message || "Failed to initialize health audit");
     } finally {
-      setLoading(false);
+      if (generation === requestGeneration.current) setLoading(false);
     }
   };
 
-  const fetchHealthReport = async (cid?: string) => {
+  const fetchHealthReport = async (cid?: string, generation = requestGeneration.current) => {
     const targetCid = cid || companyId;
     if (!targetCid) return;
     healthAbortRef.current?.abort();
@@ -196,15 +207,17 @@ export default function HealthPage() {
         timeout: 60000,
         signal: controller.signal,
       });
+      if (generation !== requestGeneration.current || (activeCompanyId && targetCid !== activeCompanyId)) return;
       setReport(res.data);
     } catch (err: any) {
+      if (generation !== requestGeneration.current || (activeCompanyId && targetCid !== activeCompanyId)) return;
       if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") return;
       console.error(err);
       const errMsg = err.response?.data?.error || err.response?.data?.detail || err.message || "Could not complete accounting checks.";
       setError(errMsg);
       toast.error("Audit error", errMsg);
     } finally {
-      if (healthAbortRef.current === controller) {
+      if (healthAbortRef.current === controller && generation === requestGeneration.current) {
         setRefreshing(false);
       }
     }

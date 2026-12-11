@@ -1,6 +1,7 @@
 "use client";
 import React, { useState, useEffect, useCallback } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
+import FeaturePaywallGate from "@/components/billing/FeaturePaywallGate";
 import { useCompany } from "@/context/CompanyContext";
 import { useFinancialYear } from "@/context/FinancialYearContext";
 import { useToast } from "@/context/ToastContext";
@@ -273,6 +274,11 @@ export default function GSTWorkspacePage() {
 
   return (
     <DashboardLayout>
+      <FeaturePaywallGate
+        featureKey="gst_compliance"
+        featureTitle="GST Compliance, Portal & ITC Shield"
+        description="Automated GSTR-1/2B/3B preparation, GSTIN verification, E-Invoicing, E-Waybills, and ITC Risk Shield are available on paid plans or during your 7-day free trial."
+      >
       <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
         {/* Top Header */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -803,6 +809,7 @@ export default function GSTWorkspacePage() {
           </div>
         )}
       </div>
+      </FeaturePaywallGate>
     </DashboardLayout>
   );
 }

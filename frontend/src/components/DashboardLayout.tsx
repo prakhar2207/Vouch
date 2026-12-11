@@ -16,6 +16,7 @@ import { useFinancialYear } from "@/context/FinancialYearContext";
 import { useAccountingPeriod } from "@/context/PeriodContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useRole } from "@/hooks/useRole";
+import { useBillingEntitlements } from "@/hooks/useBillingEntitlements";
 import {
   Calendar,
   Building2,
@@ -111,6 +112,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const { displayPeriod, shortDisplayPeriod, isCustomPeriod, resetToCurrentFY, setIsPeriodModalOpen, setIsSplitModalOpen } = useAccountingPeriod();
   const { activeCompany, availableCompanies, switchCompany } = useCompany();
   const { user, role, isAdmin, isOwner, isCA, isEmployee, isViewer, canManageSettings } = useRole();
+  const { loading: billingLoading, entitlements: billingEntitlements, trialEligible } = useBillingEntitlements();
 
   // Superadmin isolation: platform superadmin only sees the Superadmin Command Center, never company dashboards
   useEffect(() => {
@@ -1067,6 +1069,22 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <span>Settings</span>
                     </Link>
                   )}
+                  <Link
+                    href={!billingLoading && !billingEntitlements?.has_paid_access ? (trialEligible ? "/pricing?trial=1" : "/pricing") : "/settings/billing"}
+                    onClick={() => setIsUserMenuOpen(false)}
+                    className="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-foreground hover:bg-muted/70 transition-colors"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                      <span>
+                        {!billingLoading && !billingEntitlements?.has_paid_access
+                          ? trialEligible
+                            ? "Start 7-Day Free Trial"
+                            : "Upgrade Plan"
+                          : "Billing & Subscription"}
+                      </span>
+                    </span>
+                  </Link>
                   <button
                     onClick={() => {
                       setIsUserMenuOpen(false);
@@ -1092,6 +1110,52 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </div>
         </div>
       </header>
+
+      {/* Global Free Trial / Upgrade Strip (zero navbar overlap, visible across all pages & screen sizes) */}
+      {!billingLoading && !billingEntitlements?.has_paid_access && (
+        <div className="bg-gradient-to-r from-amber-500/15 via-amber-500/10 to-amber-500/5 border-b border-amber-500/25 px-3 sm:px-4 py-1.5 print:hidden">
+          <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="font-semibold text-foreground truncate">
+                <span className="hidden sm:inline">
+                  Free Manual Accounting • Unlock GST Portal, AI OCR &amp; Bank Auto-Reconciliation with a{" "}
+                  {trialEligible ? "7-Day Free Trial (UPI / Card Autopay)" : "paid plan"}.
+                </span>
+                <span className="sm:hidden">
+                  {trialEligible ? "7-Day Free Trial: Unlock GST & AI OCR" : "Upgrade to unlock GST & AI OCR"}
+                </span>
+              </span>
+            </div>
+            <Link
+              href={trialEligible ? "/pricing?trial=1" : "/pricing"}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold text-[11px] bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-xs transition-all shrink-0 whitespace-nowrap"
+            >
+              <span>{trialEligible ? "Start Free Trial" : "Upgrade"}</span>
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {!billingLoading && billingEntitlements?.in_trial && (
+        <div className="bg-emerald-500/10 border-b border-emerald-500/20 px-3 sm:px-4 py-1.5 print:hidden">
+          <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="font-semibold text-emerald-800 dark:text-emerald-300 truncate">
+                7-Day Free Trial Active (Autopay) — Full GST, AI OCR &amp; Bank Reconciliation unlocked.
+              </span>
+            </div>
+            <Link
+              href="/settings/billing"
+              className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline shrink-0 whitespace-nowrap"
+            >
+              Manage Billing →
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Read-Only Mode Banner for Closed Financial Year */}
       {isReadOnly && (
@@ -1159,6 +1223,28 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 </button>
               </div>
             </div>
+
+            {/* Mobile Upfront Free Trial / Upgrade CTA */}
+            {!billingLoading && !billingEntitlements?.has_paid_access && (
+              <Link
+                href={trialEligible ? "/pricing?trial=1" : "/pricing"}
+                onClick={() => setIsMobileNavOpen(false)}
+                className="flex items-center justify-center gap-2 w-full px-3 py-2.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm transition-all"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>{trialEligible ? "Start 7-Day Free Trial" : "Upgrade Plan"}</span>
+              </Link>
+            )}
+            {!billingLoading && billingEntitlements?.in_trial && (
+              <Link
+                href="/settings/billing"
+                onClick={() => setIsMobileNavOpen(false)}
+                className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl font-bold text-xs bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>7-Day Free Trial Active</span>
+              </Link>
+            )}
 
             {/* Mobile Company Selector */}
             {availableCompanies.length > 1 && (
