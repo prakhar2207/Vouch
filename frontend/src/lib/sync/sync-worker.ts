@@ -486,7 +486,34 @@ export async function pushPendingSalesInvoices(): Promise<number> {
       } catch (err: any) {
         console.warn(`[Auto-Sync] Failed to post sales invoice ${item.operationId}:`, err);
         const httpStatus = err?.response?.status;
-        const isTerminalClientReject = httpStatus === 403 || httpStatus === 409 || httpStatus === 422;
+
+        // If the server rejected with 400/409 and a synced voucher with the same number already
+        // exists locally for this company, clean up the redundant offline copy instead of retrying.
+        if ((httpStatus === 400 || httpStatus === 409) && p?.company_id && p?.voucher_number) {
+          const existingSynced = await offlineDb.syncedVouchers
+            .where("companyId")
+            .equals(String(p.company_id))
+            .filter((v) => !v.isOffline && v.voucherNumber === String(p.voucher_number))
+            .first();
+          if (existingSynced) {
+            const localIds = [
+              item.transactionId,
+              `offline_${item.transactionId}`,
+              op.transactionId,
+              `offline_${op.transactionId}`,
+            ].filter(Boolean);
+            for (const lid of localIds) {
+              await offlineDb.syncedVouchers.delete(lid).catch(() => {});
+            }
+            if (item.id) await offlineDb.outboxQueue.delete(item.id);
+            await offlineDb.operationLog.update(item.operationId, { status: "SYNCED" });
+            uploadedCount++;
+            continue;
+          }
+        }
+
+        const isTerminalClientReject =
+          httpStatus === 400 || httpStatus === 403 || httpStatus === 404 || httpStatus === 409 || httpStatus === 422;
         const retryCount = isTerminalClientReject ? 10 : (item.retryCount || 0) + 1;
         const delay = BACKOFF_DELAYS[Math.min(retryCount, BACKOFF_DELAYS.length - 1)];
         if (item.id) {

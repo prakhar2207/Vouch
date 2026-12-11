@@ -1,5 +1,8 @@
 'use client';
 
+import { useEffect } from 'react';
+import { attemptAutoChunkRecovery, clearCachesAndReload } from '@/lib/chunk-recovery';
+
 export default function GlobalError({
   error,
   reset,
@@ -7,22 +10,12 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    attemptAutoChunkRecovery(error);
+  }, [error]);
+
   const handleHardReset = async () => {
-    try {
-      if (typeof window !== 'undefined') {
-        if ('caches' in window) {
-          const keys = await caches.keys();
-          await Promise.all(keys.map((k) => caches.delete(k)));
-        }
-        if ('serviceWorker' in navigator) {
-          const regs = await navigator.serviceWorker.getRegistrations();
-          for (const reg of regs) {
-            await reg.unregister();
-          }
-        }
-      }
-    } catch {}
-    window.location.href = '/dashboard';
+    await clearCachesAndReload('/dashboard');
   };
 
   return (

@@ -352,5 +352,3 @@ class EntitlementService:
             f"(removed_subscriptions={removed_count}, reset_usage={reset_usage})"
         )
         return removed_count
-
-

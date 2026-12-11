@@ -822,7 +822,6 @@ class PostgresInvoiceConcurrencyTransactionTests(TransactionTestCase):
         self.assertEqual(sorted(int(x.split("-")[-1]) for x in cn_nums), list(range(1, 9)))
 
 
-
 class FreeTrialAutopaySubscriptionTests(TestCase):
     """Verify free trial options and trial activation only after Autopay authorization."""
 

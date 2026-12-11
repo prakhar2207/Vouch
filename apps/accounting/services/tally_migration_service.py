@@ -166,12 +166,15 @@ def _parse_ledger_entry_el(entry_el: ET.Element) -> Optional[Dict[str, Any]]:
     is_pos = (entry_el.findtext("ISDEEMEDPOSITIVE") or "").strip().lower() == "yes"
     try:
         amt_dec = Decimal(amt_raw)
-        if amt_dec < 0 or (amt_dec > 0 and is_pos):
+        if amt_dec < 0:
             dr = abs(amt_dec)
             cr = Decimal("0.00")
-        else:
+        elif amt_dec > 0:
             dr = Decimal("0.00")
             cr = abs(amt_dec)
+        else:
+            dr = Decimal("0.00")
+            cr = Decimal("0.00")
     except InvalidOperation:
         dr = Decimal("0.00")
         cr = Decimal("0.00")
@@ -267,7 +270,6 @@ class TallyMigrationService:
         """Parses Tally XML envelope into normalized Python dictionaries."""
         clean_xml = _decode_and_sanitize_xml(xml_content)
         root = ET.fromstring(clean_xml)
-
         groups = []
         ledgers = []
         stock_items = []
@@ -355,6 +357,7 @@ class TallyMigrationService:
                 v_num = (vch_el.findtext("VOUCHERNUMBER") or "").strip()
                 v_date_str = (vch_el.findtext("DATE") or "").strip()
                 party_name = (vch_el.findtext("PARTYLEDGERNAME") or "").strip()
+                party_gstin = (vch_el.findtext("PARTYGSTIN") or "").strip()
                 narration = (vch_el.findtext("NARRATION") or "").strip()
                 reference = (vch_el.findtext("REFERENCE") or "").strip()
 
@@ -409,6 +412,7 @@ class TallyMigrationService:
                         "voucher_number": v_num,
                         "voucher_date": v_date,
                         "party_name": party_name,
+                        "party_gstin": party_gstin,
                         "narration": narration,
                         "reference": reference,
                         "entries": entries,
@@ -644,7 +648,7 @@ class TallyMigrationService:
             fallback_nature = parent_mapping[0] if parent_mapping else "ASSET"
             get_or_create_group(g_name, fallback_nature=fallback_nature)
 
-        # 1. Migrate Ledgers (pre-populate cache with existing ledgers)
+        # 1. Migrate Ledgers (preload existing company ledgers so separate Transactions.xml imports link properly)
         ledger_cache: Dict[str, Ledger] = {
             l.name.lower(): l for l in Ledger.objects.filter(company=company)
         }
@@ -689,6 +693,15 @@ class TallyMigrationService:
                     "address": l_data.get("address") or None,
                 },
             )
+            if not created:
+                update_fields = []
+                for field in ("gstin", "email", "phone", "address"):
+                    val = l_data.get(field)
+                    if val and not getattr(ldr, field, None):
+                        setattr(ldr, field, val)
+                        update_fields.append(field)
+                if update_fields:
+                    ldr.save(update_fields=update_fields)
             ledger_cache[ldr.name.lower()] = ldr
             if created:
                 created_ledgers += 1
@@ -819,6 +832,7 @@ class TallyMigrationService:
             used.add(candidate)
             return candidate
 
+        # 3. Migrate Vouchers
         for v_data in parsed_data.get("vouchers", []):
             inv_items = v_data.get("inventory_items", [])
             v_dr = sum((e["debit"] for e in v_data["entries"]), Decimal("0.00"))
@@ -847,7 +861,31 @@ class TallyMigrationService:
                 tag = f"[{v_data['source_voucher_type']}]"
                 narration = f"{tag} {narration}".strip()
 
-            party_ldr = ledger_cache.get(v_data.get("party_name", "").lower())
+            party_name = (v_data.get("party_name") or "").strip()
+            party_gstin = (v_data.get("party_gstin") or "").strip()
+            party_ldr = ledger_cache.get(party_name.lower()) if party_name else None
+            if party_name and not party_ldr:
+                if v_type in ("PURCHASE", "DEBIT_NOTE"):
+                    p_grp = get_or_create_group("Sundry Creditors", fallback_nature="LIABILITY")
+                    p_type = "SUPPLIER"
+                elif v_type in ("SALES", "CREDIT_NOTE"):
+                    p_grp = get_or_create_group("Sundry Debtors", fallback_nature="ASSET")
+                    p_type = "CUSTOMER"
+                else:
+                    p_grp = get_or_create_group("Suspense / General", fallback_nature="ASSET")
+                    p_type = "GENERAL"
+                party_ldr = Ledger.objects.create(
+                    company=company,
+                    group=p_grp,
+                    name=party_name,
+                    ledger_type=p_type,
+                    gstin=party_gstin or None,
+                )
+                ledger_cache[party_name.lower()] = party_ldr
+                created_ledgers += 1
+            elif party_ldr and party_gstin and not party_ldr.gstin:
+                party_ldr.gstin = party_gstin
+                party_ldr.save(update_fields=["gstin"])
 
             vch = Voucher.objects.create(
                 company=company,

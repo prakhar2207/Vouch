@@ -220,13 +220,76 @@ class CompanyInvoicesAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from apps.accounting.models import Voucher
         company = get_authorized_company(request)
-        invoices = BillingInvoice.objects.filter(company=company).order_by('-invoice_date', '-created_at')
-        serializer = BillingInvoiceSerializer(invoices, many=True)
+        invoices = list(
+            BillingInvoice.objects.filter(company=company).order_by('-invoice_date', '-created_at')
+        )
+        inv_numbers = [inv.invoice_number for inv in invoices if inv.invoice_number]
+        recorded_vouchers_map = {}
+        if inv_numbers:
+            for vch in (
+                Voucher.objects.filter(
+                    company=company,
+                    voucher_type='PURCHASE',
+                    reference_number__in=inv_numbers,
+                )
+                .exclude(status__in=['CANCELLED', 'REVERSED', 'SUPERSEDED'])
+                .only('id', 'voucher_number', 'reference_number')
+            ):
+                recorded_vouchers_map[vch.reference_number] = vch
+
+        serializer = BillingInvoiceSerializer(
+            invoices,
+            many=True,
+            context={'recorded_vouchers_map': recorded_vouchers_map},
+        )
         return Response({
             "success": True,
             "invoices": serializer.data
         })
+
+
+class RecordInvoiceAsPurchaseAPIView(APIView):
+    """
+    Authenticated API: Opt-in action to record a paid SriLekh subscription BillingInvoice
+    as a PURCHASE expense voucher in the company's accounting books.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, invoice_id):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        company = get_authorized_company(request)
+        if not user_has_company_roles(request.user, company, ['OWNER', 'ADMIN', 'ACCOUNTANT']):
+            raise PermissionDenied("Only company Owners, Admins, or Accountants can record purchase bills.")
+
+        try:
+            invoice = BillingInvoice.objects.get(id=invoice_id, company=company)
+        except BillingInvoice.DoesNotExist:
+            raise NotFound("Invoice not found or not accessible for this company.")
+
+        try:
+            voucher, created = InvoiceService.record_invoice_as_purchase_voucher(invoice, request.user)
+        except DjangoValidationError as e:
+            return Response(
+                {"success": False, "error": e.messages[0] if hasattr(e, 'messages') else str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            {
+                "success": True,
+                "already_recorded": not created,
+                "voucher_id": str(voucher.id),
+                "voucher_number": voucher.voucher_number,
+                "message": (
+                    f"Recorded as Purchase Bill {voucher.voucher_number}."
+                    if created
+                    else f"Already recorded as Purchase Bill {voucher.voucher_number}."
+                ),
+            },
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
 
 
 class InvoiceDownloadAPIView(APIView):

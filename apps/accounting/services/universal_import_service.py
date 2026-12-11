@@ -207,19 +207,21 @@ class UniversalImportService:
             return {"error": str(e)}
         if not file_content:
             return {"error": "Uploaded file is empty (0 bytes)."}
+
         fname_lower = filename.lower()
         max_bytes = MAX_XML_IMPORT_FILE_SIZE if fname_lower.endswith(".xml") else MAX_IMPORT_FILE_SIZE
         if len(file_content) > max_bytes:
             return {"error": f"Import file exceeds the {max_bytes // (1024 * 1024)}MB maximum size limit."}
 
-        # 1. Tally XML Detection
-        if (
+        # 1. Tally XML Detection (supports UTF-8 and UTF-16 BOM/interleaved exports)
+        is_xml_bytes = (
             fname_lower.endswith(".xml")
-            or file_content.startswith(b"<?xml")
+            or file_content.startswith((b"<?xml", b"\xff\xfe<\x00", b"\xfe\xff\x00<"))
             or b"<ENVELOPE>" in file_content
             or b"<TALLYMESSAGE" in file_content
             or b"<\x00E\x00N\x00V\x00E\x00L\x00O\x00P\x00E\x00" in file_content
-        ):
+        )
+        if is_xml_bytes:
             try:
                 parsed_tally = TallyMigrationService.parse_tally_xml(file_content)
                 return {
@@ -260,9 +262,14 @@ class UniversalImportService:
         if fname_lower.endswith(".csv"):
             try:
                 validate_csv_bytes(file_content)
-                # Try UTF-8 with BOM first, then UTF-8, then latin-1
+                # Try UTF-16 when BOM is present, then UTF-8 with BOM, UTF-8, and latin-1
+                encodings = (
+                    ("utf-16", "utf-8-sig", "utf-8", "latin-1")
+                    if (file_content.startswith(b"\xff\xfe") or file_content.startswith(b"\xfe\xff"))
+                    else ("utf-8-sig", "utf-8", "latin-1")
+                )
                 text = None
-                for enc in ("utf-8-sig", "utf-8", "latin-1"):
+                for enc in encodings:
                     try:
                         text = file_content.decode(enc)
                         break
@@ -485,7 +492,87 @@ class UniversalImportService:
         - Shows first 10 sample normalized rows
         """
         if parsed_info.get("platform") == "TALLY" and parsed_info.get("file_type") == "XML":
-            return TallyMigrationService.validate_and_preview(parsed_info["data"], company)
+            tally_data = parsed_info.get("data") or {}
+            tally_prev = TallyMigrationService.validate_and_preview(tally_data, company)
+            ledgers = tally_data.get("ledgers", [])
+            stock_items = tally_data.get("stock_items", [])
+            vouchers = tally_data.get("vouchers", [])
+
+            existing_ledger_names = {n.lower() for n in Ledger.objects.filter(company=company).values_list("name", flat=True)}
+            existing_product_names = {n.lower() for n in Product.objects.filter(company=company).values_list("name", flat=True)}
+
+            preview_samples = []
+            valid_count = 0
+            dup_count = 0
+
+            for idx, l in enumerate(ledgers):
+                name = clean_str(l.get("name"))
+                is_dup = name.lower() in existing_ledger_names
+                if is_dup:
+                    dup_count += 1
+                else:
+                    valid_count += 1
+                if len(preview_samples) < 10:
+                    preview_samples.append({
+                        "row_num": idx + 1,
+                        "name": name,
+                        "phone": l.get("phone") or "",
+                        "gstin": l.get("gstin") or "",
+                        "opening_balance": float(l.get("opening_balance") or 0),
+                        "balance_type": l.get("balance_type") or "DEBIT",
+                        "is_duplicate": is_dup,
+                    })
+
+            for idx, s in enumerate(stock_items):
+                name = clean_str(s.get("name"))
+                is_dup = name.lower() in existing_product_names
+                if is_dup:
+                    dup_count += 1
+                else:
+                    valid_count += 1
+                if len(preview_samples) < 10:
+                    preview_samples.append({
+                        "row_num": len(ledgers) + idx + 1,
+                        "name": name,
+                        "sku": s.get("hsn_code") or s.get("parent_group") or "",
+                        "sale_price": float(s.get("opening_rate") or 0),
+                        "purchase_price": float(s.get("opening_rate") or 0),
+                        "opening_qty": float(s.get("opening_qty") or 0),
+                        "unit": s.get("unit") or "PCS",
+                        "is_duplicate": is_dup,
+                    })
+
+            for idx, v in enumerate(vouchers):
+                valid_count += 1
+                if len(preview_samples) < 10:
+                    v_total = sum((float(e.get("debit") or 0) for e in v.get("entries", [])), 0.0)
+                    preview_samples.append({
+                        "row_num": len(ledgers) + len(stock_items) + idx + 1,
+                        "name": f"{v.get('voucher_type', 'VOUCHER')} • {v.get('voucher_number', '')}",
+                        "phone": v.get("date") or "",
+                        "gstin": v.get("party_name") or "",
+                        "opening_balance": v_total,
+                        "balance_type": "DEBIT",
+                        "is_duplicate": False,
+                    })
+
+            op_eq = tally_prev.get("opening_equilibrium", {})
+            tally_prev.update({
+                "platform": "TALLY",
+                "entity_type": "PARTIES" if (ledgers and not stock_items) else ("ITEMS" if stock_items and not ledgers else "FULL_MIGRATION"),
+                "total_detected": len(ledgers) + len(stock_items) + len(vouchers),
+                "valid_records": valid_count,
+                "duplicate_records": dup_count,
+                "preview_samples": preview_samples,
+                "equilibrium": {
+                    "total_debits": float(op_eq.get("total_debits") or 0),
+                    "total_credits": float(op_eq.get("total_credits") or 0),
+                    "difference": float(op_eq.get("difference") or 0),
+                    "is_balanced": bool(op_eq.get("is_balanced", True)),
+                },
+                "status": "READY",
+            })
+            return tally_prev
 
         entity_type = parsed_info.get("entity_type", "PARTIES")
         rows = parsed_info.get("data", [])
@@ -612,7 +699,31 @@ class UniversalImportService:
         """
         # If Tally XML full migration
         if parsed_info.get("platform") == "TALLY" and parsed_info.get("file_type") == "XML":
-            return TallyMigrationService.execute_migration(parsed_info["data"], company, user)
+            tally_data = parsed_info.get("data") or {}
+            res = TallyMigrationService.execute_migration(tally_data, company, user)
+            if res.get("success"):
+                rc = (res.get("report") or {}).get("records_created") or {}
+                total_input = (
+                    len(tally_data.get("ledgers", []))
+                    + len(tally_data.get("stock_items", []))
+                    + len(tally_data.get("vouchers", []))
+                )
+                created_primary = (
+                    int(rc.get("ledgers", 0))
+                    + int(rc.get("products", 0))
+                    + int(rc.get("vouchers", 0))
+                )
+                merged_existing = max(0, total_input - created_primary)
+                res["created_count"] = created_primary + int(rc.get("groups", 0))
+                res["merged_count"] = merged_existing
+                res["skipped_count"] = 0
+                res["total_processed"] = max(total_input, res["created_count"] + merged_existing)
+                res["message"] = (
+                    f"Tally XML migration complete: {rc.get('groups', 0)} groups, "
+                    f"{rc.get('ledgers', 0)} ledgers, {rc.get('products', 0)} items, "
+                    f"{rc.get('vouchers', 0)} vouchers created ({merged_existing} existing matched)."
+                )
+            return res
 
         entity_type = parsed_info.get("entity_type", "PARTIES")
         rows = parsed_info.get("data", [])

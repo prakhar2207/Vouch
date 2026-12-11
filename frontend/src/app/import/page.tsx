@@ -5,10 +5,11 @@ import axios from "axios";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import DashboardLayout from "@/components/DashboardLayout";
-import { API_BASE_URL } from "@/utils/api";
+import api, { API_BASE_URL } from "@/utils/api";
 import { getAccessToken } from "@/utils/auth";
 import { useToast } from "@/context/ToastContext";
 import { useCompany } from "@/context/CompanyContext";
+import { shouldChunkXmlFile, splitTallyXmlFileIntoChunks } from "@/lib/import/tally-xml-chunker";
 import {
   UploadCloud,
   FileSpreadsheet,
@@ -73,11 +74,13 @@ function UniversalImportContent() {
   const mastersInputRef = useRef<HTMLInputElement>(null);
   const transactionsInputRef = useRef<HTMLInputElement>(null);
 
-  const [importMode, setImportMode] = useState<"standard" | "tally_dual">("tally_dual");
+  const [importMode, setImportMode] = useState<"tally_dual" | "standard">("tally_dual");
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [mastersFile, setMastersFile] = useState<File | null>(null);
   const [transactionsFile, setTransactionsFile] = useState<File | null>(null);
+  const [xmlChunks, setXmlChunks] = useState<File[]>([]);
+  const [chunkProgress, setChunkProgress] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [importing, setImporting] = useState(false);
 
@@ -92,6 +95,8 @@ function UniversalImportContent() {
     setSelectedFile(null);
     setMastersFile(null);
     setTransactionsFile(null);
+    setXmlChunks([]);
+    setChunkProgress(null);
     setParsedInfo(null);
     setPreview(null);
     setCustomMappings({});
@@ -126,38 +131,145 @@ function UniversalImportContent() {
     }
   };
 
-  const handleFileSelected = async (file: File) => {
-    setSelectedFile(file);
+  const runChunkedPreview = async (inputFiles: File[], label: string) => {
+    setXmlChunks([]);
+    setChunkProgress(null);
     setAnalyzing(true);
     setImportSuccess(null);
 
     const token = getAccessToken();
-    const formData = new FormData();
-    formData.append("file", file);
-    if (activeCompany?.id) {
-      formData.append("company_id", activeCompany.id);
-    }
 
     try {
-      const res = await axios.post(`${API_BASE_URL}/api/v1/accounting/import/preview/`, formData, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "multipart/form-data",
-        },
-      });
-
-      if (res.data.success) {
-        setParsedInfo(res.data.parsed_info);
-        setPreview(res.data.preview);
-        setCustomMappings(res.data.parsed_info?.mapped_columns || {});
-        toast.success(
-          "File Analyzed Successfully",
-          res.data.parsed_info?.summary_text || `Detected ${res.data.parsed_info?.platform} format`
-        );
-      } else {
-        toast.error("Analysis Failed", res.data.error || "Unable to parse file.");
-        resetUpload();
+      const filesToPreview: File[] = [];
+      for (const f of inputFiles) {
+        if (shouldChunkXmlFile(f)) {
+          const chunks = await splitTallyXmlFileIntoChunks(f, {
+            onProgress: (pct) => setChunkProgress(`Splitting ${f.name} (${pct}%)...`),
+          });
+          filesToPreview.push(...chunks);
+        } else {
+          filesToPreview.push(f);
+        }
       }
+
+      setXmlChunks(filesToPreview);
+
+      let firstParsedInfo: any = null;
+      let mergedPreview: PreviewData | null = null;
+
+      for (let i = 0; i < filesToPreview.length; i++) {
+        const chunkFile = filesToPreview[i];
+        if (filesToPreview.length > 1) {
+          setChunkProgress(`Analyzing part ${i + 1} of ${filesToPreview.length}...`);
+        }
+
+        const formData = new FormData();
+        formData.append("file", chunkFile);
+        if (activeCompany?.id) {
+          formData.append("company_id", activeCompany.id);
+        }
+
+        const res = await api.post(`/api/v1/accounting/import/preview/`, formData, {
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            "Content-Type": "multipart/form-data",
+          },
+          timeout: 120000,
+        });
+
+        if (!res.data.success) {
+          toast.error("Analysis Failed", res.data.error || "Unable to parse file.");
+          resetUpload();
+          return;
+        }
+
+        if (!firstParsedInfo) {
+          firstParsedInfo = res.data.parsed_info;
+          mergedPreview = res.data.preview as PreviewData;
+        } else if (mergedPreview !== null && res.data.preview) {
+          const currentPrev: PreviewData = mergedPreview;
+          const nextPrev = res.data.preview as PreviewData;
+          const totalDebits =
+            (currentPrev.equilibrium?.total_debits || 0) + (nextPrev.equilibrium?.total_debits || 0);
+          const totalCredits =
+            (currentPrev.equilibrium?.total_credits || 0) + (nextPrev.equilibrium?.total_credits || 0);
+          const diff = Math.abs(totalDebits - totalCredits);
+
+          const mergedBreakdown: Record<string, number> = {
+            ...(currentPrev.summary?.voucher_type_breakdown || {}),
+          };
+          for (const [k, v] of Object.entries(nextPrev.summary?.voucher_type_breakdown || {})) {
+            mergedBreakdown[k] = (mergedBreakdown[k] || 0) + Number(v || 0);
+          }
+
+          const combinedSamples = [
+            ...(currentPrev.preview_samples || []),
+            ...(nextPrev.preview_samples || []),
+          ];
+          const nonZeroSamples = combinedSamples.filter((s) => (s.opening_balance || s.amount || 0) > 0);
+          const zeroSamples = combinedSamples.filter((s) => (s.opening_balance || s.amount || 0) === 0);
+
+          mergedPreview = {
+            ...currentPrev,
+            total_detected: (currentPrev.total_detected || 0) + (nextPrev.total_detected || 0),
+            valid_records: (currentPrev.valid_records || 0) + (nextPrev.valid_records || 0),
+            duplicate_records: (currentPrev.duplicate_records || 0) + (nextPrev.duplicate_records || 0),
+            preview_samples: [...nonZeroSamples, ...zeroSamples].slice(0, 10),
+            equilibrium:
+              currentPrev.equilibrium || nextPrev.equilibrium
+                ? {
+                    total_debits: totalDebits,
+                    total_credits: totalCredits,
+                    difference: diff,
+                    is_balanced: diff < 0.01,
+                  }
+                : undefined,
+            summary:
+              currentPrev.summary || nextPrev.summary
+                ? {
+                    total_groups: (currentPrev.summary?.total_groups || 0) + (nextPrev.summary?.total_groups || 0),
+                    total_ledgers: (currentPrev.summary?.total_ledgers || 0) + (nextPrev.summary?.total_ledgers || 0),
+                    total_stock_items: Math.max(
+                      currentPrev.summary?.total_stock_items || 0,
+                      nextPrev.summary?.total_stock_items || 0
+                    ),
+                    total_vouchers: (currentPrev.summary?.total_vouchers || 0) + (nextPrev.summary?.total_vouchers || 0),
+                    valid_vouchers: (currentPrev.summary?.valid_vouchers || 0) + (nextPrev.summary?.valid_vouchers || 0),
+                    imbalanced_vouchers_count:
+                      (currentPrev.summary?.imbalanced_vouchers_count || 0) +
+                      (nextPrev.summary?.imbalanced_vouchers_count || 0),
+                    inventory_lines_count:
+                      (currentPrev.summary?.inventory_lines_count || 0) +
+                      (nextPrev.summary?.inventory_lines_count || 0),
+                    voucher_type_breakdown: mergedBreakdown,
+                  }
+                : undefined,
+          };
+        }
+      }
+
+      if (firstParsedInfo && mergedPreview?.summary) {
+        const s = mergedPreview.summary;
+        firstParsedInfo = {
+          ...firstParsedInfo,
+          summary_text: `Tally XML (${s.total_ledgers} Ledgers, ${s.total_stock_items} Items, ${s.total_vouchers} Vouchers)${
+            filesToPreview.length > 1 ? ` • ${filesToPreview.length} chunks` : ""
+          }`,
+        };
+      } else if (filesToPreview.length > 1 && firstParsedInfo) {
+        firstParsedInfo = {
+          ...firstParsedInfo,
+          summary_text: `${firstParsedInfo.summary_text || label} • Split into ${filesToPreview.length} chunks`,
+        };
+      }
+
+      setParsedInfo(firstParsedInfo);
+      setPreview(mergedPreview);
+      setCustomMappings(firstParsedInfo?.mapped_columns || {});
+      toast.success(
+        "File Analyzed Successfully",
+        firstParsedInfo?.summary_text || `Detected ${firstParsedInfo?.platform} format`
+      );
     } catch (err: any) {
       console.error(err);
       toast.error(
@@ -166,87 +278,91 @@ function UniversalImportContent() {
       );
       resetUpload();
     } finally {
+      setChunkProgress(null);
       setAnalyzing(false);
     }
+  };
+
+  const handleFileSelected = async (file: File) => {
+    setSelectedFile(file);
+    await runChunkedPreview([file], "Tally XML");
   };
 
   const handleAnalyzeTallyDual = async () => {
-    if (!mastersFile && !transactionsFile) return;
-    setAnalyzing(true);
-    setImportSuccess(null);
-
-    const token = getAccessToken();
-    const formData = new FormData();
-    if (mastersFile) formData.append("masters_file", mastersFile);
-    if (transactionsFile) formData.append("transactions_file", transactionsFile);
-    if (activeCompany?.id) {
-      formData.append("company_id", activeCompany.id);
-    }
-
-    try {
-      const res = await axios.post(`${API_BASE_URL}/api/v1/accounting/import/preview/`, formData, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "multipart/form-data",
-        },
-      });
-
-      if (res.data.success) {
-        setParsedInfo(res.data.parsed_info);
-        setPreview(res.data.preview);
-        setCustomMappings(res.data.parsed_info?.mapped_columns || {});
-        toast.success(
-          "Tally Files Analyzed",
-          res.data.parsed_info?.summary_text || "Ready to import Masters & Transactions"
-        );
-      } else {
-        toast.error("Analysis Failed", res.data.error || "Unable to parse Tally XML files.");
-      }
-    } catch (err: any) {
-      console.error(err);
-      toast.error(
-        "File Error",
-        err.response?.data?.error || "Could not parse the uploaded Tally XML files."
-      );
-    } finally {
-      setAnalyzing(false);
-    }
+    const files = [mastersFile, transactionsFile].filter((f): f is File => Boolean(f));
+    if (files.length === 0) return;
+    await runChunkedPreview(files, "Tally 2-Part XML");
   };
 
   const handleExecuteImport = async () => {
-    if (!selectedFile && !mastersFile && !transactionsFile) return;
+    const fallbackFiles = [selectedFile, mastersFile, transactionsFile].filter((f): f is File => Boolean(f));
+    if (xmlChunks.length === 0 && fallbackFiles.length === 0) return;
     setImporting(true);
+    setChunkProgress(null);
 
     const token = getAccessToken();
-    const formData = new FormData();
-    if (importMode === "tally_dual" && (mastersFile || transactionsFile)) {
-      if (mastersFile) formData.append("masters_file", mastersFile);
-      if (transactionsFile) formData.append("transactions_file", transactionsFile);
-    } else if (selectedFile) {
-      formData.append("file", selectedFile);
-    }
-    if (activeCompany?.id) {
-      formData.append("company_id", activeCompany.id);
-    }
-    formData.append("duplicate_strategy", duplicateStrategy);
-    if (Object.keys(customMappings).length > 0) {
-      formData.append("custom_mappings", JSON.stringify(customMappings));
-    }
+    const filesToImport = xmlChunks.length > 0 ? xmlChunks : fallbackFiles;
 
     try {
-      const res = await axios.post(`${API_BASE_URL}/api/v1/accounting/import/execute/`, formData, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "multipart/form-data",
-        },
-      });
+      let totalCreated = 0;
+      let totalMerged = 0;
+      let totalSkipped = 0;
+      const allErrors: string[] = [];
+      let lastResData: any = null;
 
-      if (res.data.success) {
-        setImportSuccess(res.data);
-        toast.success("Import Complete!", res.data.message || `Imported ${res.data.created_count} records.`);
-      } else {
-        toast.error("Import Failed", res.data.error || "Failed to import records.");
+      for (let i = 0; i < filesToImport.length; i++) {
+        if (filesToImport.length > 1) {
+          setChunkProgress(`Importing part ${i + 1} of ${filesToImport.length}...`);
+        }
+
+        const formData = new FormData();
+        formData.append("file", filesToImport[i]);
+        if (activeCompany?.id) {
+          formData.append("company_id", activeCompany.id);
+        }
+        formData.append("duplicate_strategy", duplicateStrategy);
+        if (Object.keys(customMappings).length > 0) {
+          formData.append("custom_mappings", JSON.stringify(customMappings));
+        }
+
+        const res = await api.post(`/api/v1/accounting/import/execute/`, formData, {
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            "Content-Type": "multipart/form-data",
+          },
+          timeout: 120000,
+        });
+
+        if (!res.data.success) {
+          toast.error("Import Failed", res.data.error || `Failed on chunk ${i + 1}.`);
+          return;
+        }
+
+        lastResData = res.data;
+        totalCreated += Number(res.data.created_count || 0);
+        totalMerged += Number(res.data.merged_count ?? res.data.updated_count ?? 0);
+        totalSkipped += Number(res.data.skipped_count || 0);
+        if (Array.isArray(res.data.errors)) {
+          allErrors.push(...res.data.errors);
+        }
       }
+
+      const combinedResult =
+        filesToImport.length > 1
+          ? {
+              ...(lastResData || {}),
+              success: true,
+              created_count: totalCreated,
+              merged_count: totalMerged,
+              skipped_count: totalSkipped,
+              total_processed: totalCreated + totalMerged + totalSkipped,
+              errors: allErrors.slice(0, 20),
+              message: `Imported ${totalCreated} records across ${filesToImport.length} Tally XML chunks (${totalMerged} merged, ${totalSkipped} skipped).`,
+            }
+          : lastResData;
+
+      setImportSuccess(combinedResult);
+      toast.success("Import Complete!", combinedResult?.message || `Imported ${totalCreated} records.`);
     } catch (err: any) {
       console.error(err);
       toast.error(
@@ -254,6 +370,7 @@ function UniversalImportContent() {
         err.response?.data?.error || "An error occurred while saving the imported data."
       );
     } finally {
+      setChunkProgress(null);
       setImporting(false);
     }
   };
@@ -373,7 +490,7 @@ function UniversalImportContent() {
               </div>
               <div className="bg-card p-3 rounded-xl border border-border/40 text-center">
                 <div className="text-2xl font-bold font-mono text-foreground">
-                  {importSuccess.total_processed ?? (importSuccess.created_count + importSuccess.merged_count)}
+                  {importSuccess.total_processed ?? ((importSuccess.created_count ?? 0) + (importSuccess.merged_count ?? 0))}
                 </div>
                 <div className="text-[11px] text-muted-foreground mt-0.5">Total Processed</div>
               </div>
@@ -441,7 +558,6 @@ function UniversalImportContent() {
             {importMode === "tally_dual" ? (
               <div className="border border-border/60 rounded-2xl p-6 sm:p-8 bg-card/60 space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Step 1: Masters XML */}
                   <div className="border-2 border-dashed border-border/80 hover:border-primary/50 rounded-xl p-6 text-center space-y-3 bg-background/50">
                     <input
                       ref={mastersInputRef}
@@ -487,7 +603,6 @@ function UniversalImportContent() {
                     </div>
                   </div>
 
-                  {/* Step 2: Transactions XML */}
                   <div className="border-2 border-dashed border-border/80 hover:border-primary/50 rounded-xl p-6 text-center space-y-3 bg-background/50">
                     <input
                       ref={transactionsInputRef}
@@ -537,7 +652,7 @@ function UniversalImportContent() {
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-border/40">
                   <div className="text-[11px] text-muted-foreground flex items-center gap-2">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <span>Upload either or both Tally XML exports (supports UTF-16LE &amp; up to 100 MB per XML).</span>
+                    <span>Upload either or both Tally XML exports (auto-chunked &gt;5 MB, UTF-16LE supported).</span>
                   </div>
                   <button
                     type="button"
@@ -548,7 +663,7 @@ function UniversalImportContent() {
                     {analyzing ? (
                       <>
                         <RefreshCw className="w-4 h-4 animate-spin" />
-                        <span>Analyzing Tally XML...</span>
+                        <span>{chunkProgress || "Analyzing Tally XML..."}</span>
                       </>
                     ) : (
                       <>
@@ -590,10 +705,10 @@ function UniversalImportContent() {
 
                   <div>
                     <h3 className="text-lg font-bold text-foreground">
-                      {analyzing ? "Analyzing File Structure..." : "Drop your export file here"}
+                      {analyzing ? (chunkProgress || "Analyzing File Structure...") : "Drop your export file here"}
                     </h3>
                     <p className="text-xs text-muted-foreground mt-1">
-                      Supports Tally XML, Vyapar / myBillBook / Zoho Excel reports, or custom CSV
+                      Supports Tally XML (auto-chunked &gt;5 MB), Vyapar / myBillBook / Zoho Excel reports, or custom CSV
                     </p>
                   </div>
 
@@ -603,7 +718,7 @@ function UniversalImportContent() {
                     onClick={() => fileInputRef.current?.click()}
                     className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-xs shadow-md hover:opacity-90 transition-all cursor-pointer disabled:opacity-50"
                   >
-                    {analyzing ? "Reading Headers..." : "Browse File from Computer"}
+                    {analyzing ? (chunkProgress || "Reading Headers...") : "Browse File from Computer"}
                   </button>
 
                   <div className="text-[11px] text-muted-foreground/80 flex items-center gap-2 pt-2">
@@ -893,7 +1008,7 @@ function UniversalImportContent() {
                   {importing ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Writing to Database...</span>
+                      <span>{chunkProgress || "Writing to Database..."}</span>
                     </>
                   ) : (
                     <>

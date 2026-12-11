@@ -1,8 +1,8 @@
 import { readSheet } from "read-excel-file/browser";
 
-export const MAX_SPREADSHEET_SIZE_BYTES = 15 * 1024 * 1024;
-export const MAX_SPREADSHEET_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
-export const MAX_SPREADSHEET_ZIP_ENTRIES = 250;
+export const MAX_SPREADSHEET_SIZE_BYTES = 50 * 1024 * 1024;
+export const MAX_SPREADSHEET_UNCOMPRESSED_BYTES = 250 * 1024 * 1024;
+export const MAX_SPREADSHEET_ZIP_ENTRIES = 1000;
 export const MAX_SPREADSHEET_ZIP_RATIO = 100;
 export const MAX_SPREADSHEET_ROWS = 50000;
 
@@ -111,7 +111,7 @@ function validateSpreadsheetMetadata(file: File): string {
     throw new Error("Spreadsheet file is empty (0 bytes).");
   }
   if (file.size > MAX_SPREADSHEET_SIZE_BYTES) {
-    throw new Error("Spreadsheet exceeds the 15 MB size limit.");
+    throw new Error("Spreadsheet exceeds the 50 MB size limit.");
   }
   const mime = (file.type || "").split(";")[0].trim().toLowerCase();
   if (mime && !ALLOWED_SPREADSHEET_MIME_TYPES.has(mime)) {
@@ -301,19 +301,22 @@ export async function parseSpreadsheetFileToRows(file: File): Promise<unknown[][
       throw new Error("Spreadsheet file is empty (0 bytes).");
     }
     if (buf.length > MAX_SPREADSHEET_SIZE_BYTES) {
-      throw new Error("Spreadsheet exceeds the 15 MB size limit.");
+      throw new Error("Spreadsheet exceeds the 50 MB size limit.");
     }
-    if (buf.includes(0)) {
+    const isUtf16Le = buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe;
+    const isUtf16Be = buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff;
+    if (buf.includes(0) && !isUtf16Le && !isUtf16Be) {
       throw new Error("Invalid CSV file: binary null bytes detected.");
     }
-    const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+    const encoding = isUtf16Le ? "utf-16le" : isUtf16Be ? "utf-16be" : "utf-8";
+    const text = new TextDecoder(encoding, { fatal: false }).decode(buf);
     return parseCsvToRows(text);
   }
 
   if (lowerName.endsWith(".xlsx")) {
     const buf = new Uint8Array(await file.arrayBuffer());
     if (buf.length > MAX_SPREADSHEET_SIZE_BYTES) {
-      throw new Error("Spreadsheet exceeds the 15 MB size limit.");
+      throw new Error("Spreadsheet exceeds the 50 MB size limit.");
     }
     validateXlsxArchiveBytes(buf);
     const rows = await readSheet(file, 1);

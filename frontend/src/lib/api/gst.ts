@@ -43,6 +43,8 @@ export interface GSTRegistration {
   address: string;
   pincode: string;
   taxpayer_type: string;
+  filing_frequency?: string;
+  taxpayer_username?: string;
   status: 'ACTIVE' | 'SUSPENDED' | 'CANCELLED' | 'INACTIVE';
   verification_status: 'NOT_VERIFIED' | 'PENDING' | 'VERIFIED' | 'INVALID' | 'INACTIVE' | 'FAILED' | 'PROVIDER_UNAVAILABLE' | 'EXPIRED';
   last_verified_at?: string;
@@ -112,6 +114,7 @@ export interface GSTR2BRecordItem {
   id: string;
   supplier_gstin: string;
   supplier_trade_name: string;
+  supplier_name?: string;
   invoice_number: string;
   invoice_date: string;
   invoice_value: string;
@@ -122,6 +125,7 @@ export interface GSTR2BRecordItem {
   cess_amount: string;
   itc_availability: string;
   match_category: string;
+  match_status?: string;
   is_reconciled: boolean;
   review_status: string;
   mismatch_explanation: string;
@@ -132,6 +136,9 @@ export interface GSTAuditLogItem {
   id: string;
   action: string;
   gstin: string;
+  endpoint?: string;
+  status_code?: number;
+  is_success?: boolean;
   status: 'SUCCESS' | 'FAILURE' | 'PENDING';
   error_message?: string;
   created_at: string;
@@ -399,9 +406,12 @@ export const gstApi = {
   /**
    * GST Workspace Overview
    */
-  async getOverview(registrationId?: string, companyId?: string) {
-    const params = registrationId ? `?registration_id=${registrationId}` : '';
-    const url = `${API_BASE_URL}/api/v1/gst/overview/${companyId}/${params}`;
+  async getOverview(registrationId?: string, companyId?: string, period?: string) {
+    const query = new URLSearchParams();
+    if (registrationId) query.set('registration_id', registrationId);
+    if (period) query.set('period', period);
+    const qs = query.toString();
+    const url = `${API_BASE_URL}/api/v1/gst/overview/${companyId}/${qs ? `?${qs}` : ''}`;
     const res = await api.get(url, { headers: getHeaders(companyId) });
     return res.data;
   },
@@ -732,6 +742,118 @@ export const gstApi = {
     const qs = query.toString();
     const url = `${API_BASE_URL}/api/v1/gst/portal/itc-balance/${companyId}/${qs ? `?${qs}` : ''}`;
     const res = await api.get(url, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async saveGSTR3BDraft(
+    companyId: string,
+    payload: {
+      period: string;
+      registration_id?: string;
+      overrides?: Record<string, any>;
+      reset?: boolean;
+      expected_updated_at?: string | null;
+    }
+  ) {
+    const url = `${API_BASE_URL}/api/v1/gst/returns/gstr3b/${companyId}/save-draft/`;
+    const res = await api.post(url, payload, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async getPreFilingExceptions(companyId: string, startDate: string, endDate: string) {
+    const url = `${API_BASE_URL}/api/v1/gst/returns/exceptions/${companyId}/?start_date=${startDate}&end_date=${endDate}`;
+    const res = await api.get(url, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async getFilingRecords(companyId: string) {
+    const url = `${API_BASE_URL}/api/v1/gst/returns/mark-filed/${companyId}/`;
+    const res = await api.get(url, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async markReturnFiled(
+    companyId: string,
+    payload: {
+      period: string;
+      return_type: string;
+      unmark?: boolean;
+      total_taxable_value?: number;
+      invoices_count?: number;
+    }
+  ) {
+    const url = `${API_BASE_URL}/api/v1/gst/returns/mark-filed/${companyId}/`;
+    const res = await api.post(url, payload, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async getGSTR9Summary(companyId: string, yearCode: string) {
+    const url = `${API_BASE_URL}/api/v1/gst/reports/gstr9/${companyId}/?year_code=${yearCode}`;
+    const res = await api.get(url, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async requestPortalOTP(companyId: string, gstin: string, username: string) {
+    const url = `${API_BASE_URL}/api/v1/gst/portal/request-otp/`;
+    const res = await api.post(url, { company_id: companyId, gstin, username }, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async verifyPortalOTP(companyId: string, otp: string, txnId: string, gstin: string, username: string) {
+    const url = `${API_BASE_URL}/api/v1/gst/portal/verify-otp/`;
+    const res = await api.post(url, { company_id: companyId, otp, txn_id: txnId, gstin, username }, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async uploadGSTR1Direct(companyId: string, startDate: string, endDate: string, gstin?: string) {
+    const url = `${API_BASE_URL}/api/v1/gst/portal/upload-gstr1/`;
+    const res = await api.post(url, { company_id: companyId, start_date: startDate, end_date: endDate, gstin }, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async getFilingCapabilities(companyId: string, registrationId?: string | null) {
+    const params = registrationId ? `?registration_id=${registrationId}` : "";
+    const url = `${API_BASE_URL}/api/v1/gst/filing/capabilities/${companyId}/${params}`;
+    const res = await api.get(url, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async getFilingOperations(companyId: string, returnType: string, period: string, registrationId?: string | null) {
+    const q = new URLSearchParams({ return_type: returnType, period });
+    if (registrationId) q.set("registration_id", registrationId);
+    const url = `${API_BASE_URL}/api/v1/gst/filing/operations/${companyId}/?${q.toString()}`;
+    const res = await api.get(url, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async initiateReturnFiling(
+    companyId: string,
+    payload: {
+      return_type: "GSTR1" | "GSTR3B";
+      period: string;
+      registration_id?: string | null;
+      filing_method?: "EVC" | "DSC";
+      idempotency_key?: string;
+      signatory_pan?: string;
+    }
+  ) {
+    const url = `${API_BASE_URL}/api/v1/gst/filing/initiate/${companyId}/`;
+    const res = await api.post(url, payload, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async verifyFilingEVC(
+    companyId: string,
+    payload: { operation_id: string; otp: string; signatory_pan: string }
+  ) {
+    const url = `${API_BASE_URL}/api/v1/gst/filing/verify-evc/${companyId}/`;
+    const res = await api.post(url, payload, { headers: getHeaders(companyId) });
+    return res.data;
+  },
+
+  async reconcileFilingOperation(companyId: string, operationId: string) {
+    const url = `${API_BASE_URL}/api/v1/gst/filing/reconcile/${companyId}/`;
+    const res = await api.post(url, { operation_id: operationId }, { headers: getHeaders(companyId) });
     return res.data;
   }
 };

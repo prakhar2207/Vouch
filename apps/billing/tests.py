@@ -1012,4 +1012,58 @@ class BillingAndSubscriptionTests(TestCase):
         self.assertEqual(wres.status_code, status.HTTP_200_OK)
         self.assertEqual(PaymentTransaction.objects.get(razorpay_payment_id=p3).status, "refunded")
 
+    def test_opt_in_record_subscription_invoice_as_purchase_expense(self):
+        """Opt-in endpoint posts a balanced PURCHASE voucher (SaaS expense + Input GST) idempotently."""
+        with patch.object(RazorpayService, 'get_client', return_value=self._mock_razorpay_order_create()):
+            checkout = SubscriptionService.create_checkout_order(self.company, self.user, "starter")
+        pay_id = f"pay_{uuid.uuid4().hex[:14]}"
+        sig = RazorpayService.compute_signature(checkout["order_id"], pay_id)
+        res = SubscriptionService.verify_and_activate_checkout(
+            self.company, self.user, checkout["order_id"], pay_id, sig
+        )
+        inv = BillingInvoice.objects.get(invoice_number=res["invoice_number"])
+
+        # Before opt-in: no PURCHASE voucher created
+        self.assertEqual(
+            Voucher.objects.filter(company=self.company, voucher_type='PURCHASE', reference_number=inv.invoice_number).count(),
+            0,
+        )
+
+        url = reverse('billing-invoice-record-purchase', kwargs={"invoice_id": str(inv.id)})
+        resp1 = self.client.post(url, {"company_id": str(self.company.id)}, format="json")
+        self.assertEqual(resp1.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(resp1.data["success"])
+        self.assertFalse(resp1.data["already_recorded"])
+
+        vch = Voucher.objects.get(id=resp1.data["voucher_id"])
+        self.assertEqual(vch.voucher_type, "PURCHASE")
+        self.assertEqual(vch.reference_number, inv.invoice_number)
+        self.assertEqual(vch.status, "POSTED")
+        self.assertEqual(vch.party_ledger.name, "SriLekh Accounting Cloud")
+
+        entries = LedgerEntry.objects.filter(voucher=vch)
+        dr_sum = sum(e.debit_amount for e in entries)
+        cr_sum = sum(e.credit_amount for e in entries)
+        self.assertEqual(dr_sum, cr_sum)
+        self.assertEqual(dr_sum, inv.total_amount_rupees)
+
+        # Second call is idempotent
+        resp2 = self.client.post(url, {"company_id": str(self.company.id)}, format="json")
+        self.assertEqual(resp2.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp2.data["already_recorded"])
+        self.assertEqual(resp2.data["voucher_id"], str(vch.id))
+
+        # Invoice list reflects recorded_voucher_id
+        list_res = self.client.get(reverse('billing-invoices-list') + f"?company_id={self.company.id}")
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        matched = [row for row in list_res.data["invoices"] if row["id"] == str(inv.id)][0]
+        self.assertEqual(matched["recorded_voucher_id"], str(vch.id))
+        self.assertEqual(matched["recorded_voucher_number"], vch.voucher_number)
+
+        # Tenant isolation: other company cannot record this invoice
+        other_client = APIClient()
+        other_client.force_authenticate(user=self.other_user)
+        other_res = other_client.post(url, {"company_id": str(self.other_company.id)}, format="json")
+        self.assertEqual(other_res.status_code, status.HTTP_404_NOT_FOUND)
+
 

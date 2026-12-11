@@ -8,6 +8,7 @@ from apps.billing.views import (
     CompanyPaymentsAPIView,
     CompanyInvoicesAPIView,
     InvoiceDownloadAPIView,
+    RecordInvoiceAsPurchaseAPIView,
     CancelSubscriptionAPIView,
     SubscriptionCreateAPIView,
     SubscriptionVerifyAPIView,
@@ -45,6 +46,7 @@ urlpatterns = [
     path('payments/', CompanyPaymentsAPIView.as_view(), name='billing-payments-list'),
     path('invoices/', CompanyInvoicesAPIView.as_view(), name='billing-invoices-list'),
     path('invoices/<uuid:invoice_id>/download/', InvoiceDownloadAPIView.as_view(), name='billing-invoice-download'),
+    path('invoices/<uuid:invoice_id>/record-purchase/', RecordInvoiceAsPurchaseAPIView.as_view(), name='billing-invoice-record-purchase'),
 
     # Webhook
     path('webhooks/razorpay/', RazorpayWebhookAPIView.as_view(), name='billing-razorpay-webhook'),

@@ -30,6 +30,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { offlineDb } from "@/lib/db/offlineDb";
+import { RequestGeneration } from "@/lib/async/request-generation";
 
 interface HealthCheckSummary {
   name: string;
@@ -127,28 +128,44 @@ export default function HealthPage() {
   const [loadingPreview, setLoadingPreview] = useState<boolean>(false);
   const [executingFix, setExecutingFix] = useState<boolean>(false);
   const healthAbortRef = useRef<AbortController | null>(null);
-  const requestGeneration = useRef(0);
+  const diagnosticAbortRef = useRef<AbortController | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const healthGeneration = useRef(new RequestGeneration());
+  const initializeGeneration = useRef(new RequestGeneration());
+  const diagnosticGeneration = useRef(new RequestGeneration());
+  const previewGeneration = useRef(new RequestGeneration());
+  const companyIdRef = useRef<string | null>(activeCompanyId || companyId || null);
+  companyIdRef.current = activeCompanyId || companyId || null;
 
   useEffect(() => {
-    const generation = ++requestGeneration.current;
+    // Invalidate the previous tenant before starting any work for the new context.
+    companyIdRef.current = activeCompanyId || null;
+    const initializeToken = initializeGeneration.current.begin();
     if (!isAuthenticated()) {
       router.push("/login");
       return;
     }
     // Never show the prior tenant's report while the newly selected company loads.
     setReport(null);
-    setError(null);
-    setDiagnosticResult(null);
-    setPreviewData(null);
-    setPreviewFinding(null);
-    setIsDiagnosticOpen(false);
     setCompanyId(activeCompanyId || "");
+    setDiagnosticResult(null);
+    setDiagnosing(false);
+    setPreviewFinding(null);
+    setPreviewData(null);
+    setLoadingPreview(false);
+    setExecutingFix(false);
+    setRefreshing(false);
     setLoading(true);
     healthAbortRef.current?.abort();
-    initializeData(generation);
+    void initializeData(initializeToken, activeCompanyId);
     return () => {
-      requestGeneration.current++;
+      initializeGeneration.current.invalidate();
+      healthGeneration.current.invalidate();
+      diagnosticGeneration.current.invalidate();
+      previewGeneration.current.invalidate();
       healthAbortRef.current?.abort();
+      diagnosticAbortRef.current?.abort();
+      previewAbortRef.current?.abort();
     };
   }, [router, activeCompanyId]);
 
@@ -158,41 +175,45 @@ export default function HealthPage() {
     };
   };
 
-  const initializeData = async (generation = requestGeneration.current) => {
+  const initializeData = async (requestToken: number, requestedCompanyId: string | null) => {
     setLoading(true);
     setError(null);
+    let resolvedCompanyId = requestedCompanyId;
     try {
-      let cid = activeCompanyId;
+      let cid = requestedCompanyId;
       if (!cid && typeof window !== "undefined") {
         cid = localStorage.getItem("vouch_active_company_id");
       }
       if (!cid) {
         const compRes = await api.get(`/api/v1/companies/`);
+        if (!initializeGeneration.current.isCurrent(requestToken) || companyIdRef.current !== requestedCompanyId) return;
         const list = Array.isArray(compRes.data) ? compRes.data : (compRes.data.data || []);
         cid = list[0]?.id;
       }
+      if (!initializeGeneration.current.isCurrent(requestToken) || companyIdRef.current !== requestedCompanyId) return;
       if (!cid) {
-        if (generation !== requestGeneration.current) return;
         setError("No active company found. Please create or select a company first.");
-        setLoading(false);
         return;
       }
-      if (generation !== requestGeneration.current) return;
+      resolvedCompanyId = cid;
+      companyIdRef.current = cid;
       setCompanyId(cid);
-      await fetchHealthReport(cid, generation);
+      await fetchHealthReport(cid, true);
     } catch (err: any) {
-      if (generation !== requestGeneration.current) return;
+      if (!initializeGeneration.current.isCurrent(requestToken) || companyIdRef.current !== resolvedCompanyId) return;
       if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") return;
       console.error(err);
       setError(err.response?.data?.error || err.response?.data?.detail || err.message || "Failed to initialize health audit");
     } finally {
-      if (generation === requestGeneration.current) setLoading(false);
+      if (initializeGeneration.current.isCurrent(requestToken) && companyIdRef.current === resolvedCompanyId) setLoading(false);
     }
   };
 
-  const fetchHealthReport = async (cid?: string, generation = requestGeneration.current) => {
-    const targetCid = cid || companyId;
-    if (!targetCid) return;
+  const fetchHealthReport = async (cid?: string, fromInitialization = false) => {
+    const targetCid = cid || activeCompanyId || companyId;
+    if (!targetCid || companyIdRef.current !== targetCid) return;
+    if (!fromInitialization) initializeGeneration.current.invalidate();
+    const requestToken = healthGeneration.current.begin();
     healthAbortRef.current?.abort();
     const controller = new AbortController();
     healthAbortRef.current = controller;
@@ -207,68 +228,88 @@ export default function HealthPage() {
         timeout: 60000,
         signal: controller.signal,
       });
-      if (generation !== requestGeneration.current || (activeCompanyId && targetCid !== activeCompanyId)) return;
-      setReport(res.data);
+      if (healthGeneration.current.isCurrent(requestToken) && companyIdRef.current === targetCid) setReport(res.data);
     } catch (err: any) {
-      if (generation !== requestGeneration.current || (activeCompanyId && targetCid !== activeCompanyId)) return;
+      if (!healthGeneration.current.isCurrent(requestToken) || companyIdRef.current !== targetCid) return;
       if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") return;
       console.error(err);
       const errMsg = err.response?.data?.error || err.response?.data?.detail || err.message || "Could not complete accounting checks.";
       setError(errMsg);
       toast.error("Audit error", errMsg);
     } finally {
-      if (healthAbortRef.current === controller && generation === requestGeneration.current) {
+      if (healthGeneration.current.isCurrent(requestToken) && healthAbortRef.current === controller) {
         setRefreshing(false);
       }
     }
   };
 
   const runDiagnostic = async () => {
-    if (!companyId) return;
+    const targetCid = activeCompanyId || companyId;
+    if (!targetCid) return;
+    const requestToken = diagnosticGeneration.current.begin();
+    diagnosticAbortRef.current?.abort();
+    const controller = new AbortController();
+    diagnosticAbortRef.current = controller;
     setDiagnosing(true);
     setIsDiagnosticOpen(true);
     try {
-      const res = await api.get(`/api/v1/accounting/health/diagnose-balance/?company_id=${companyId}`, {
-        headers: { "X-Company-ID": companyId },
+      const res = await api.get(`/api/v1/accounting/health/diagnose-balance/?company_id=${targetCid}`, {
+        headers: { "X-Company-ID": targetCid },
         timeout: 60000,
+        signal: controller.signal,
       });
-      setDiagnosticResult(res.data);
+      if (diagnosticGeneration.current.isCurrent(requestToken) && companyIdRef.current === targetCid) setDiagnosticResult(res.data);
     } catch (err: any) {
+      if (!diagnosticGeneration.current.isCurrent(requestToken) || companyIdRef.current !== targetCid) return;
+      if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") return;
       const errMsg = err.response?.data?.error || err.response?.data?.detail || err.message || "Could not diagnose balance.";
       toast.error("Diagnostic failed", errMsg);
     } finally {
-      setDiagnosing(false);
+      if (diagnosticGeneration.current.isCurrent(requestToken)) setDiagnosing(false);
     }
   };
 
   const openFixPreview = async (finding: AccountingFindingItem) => {
+    const targetCid = activeCompanyId || companyId;
+    if (!targetCid) return;
+    const requestToken = previewGeneration.current.begin();
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
     setPreviewFinding(finding);
     setLoadingPreview(true);
     try {
-      const res = await api.get(`/api/v1/accounting/health/findings/${finding.id}/preview/?company_id=${companyId}`, {
-        headers: { "X-Company-ID": companyId },
+      const res = await api.get(`/api/v1/accounting/health/findings/${finding.id}/preview/?company_id=${targetCid}`, {
+        headers: { "X-Company-ID": targetCid },
+        signal: controller.signal,
       });
-      setPreviewData(res.data);
+      if (previewGeneration.current.isCurrent(requestToken) && companyIdRef.current === targetCid) setPreviewData(res.data);
     } catch (err: any) {
+      if (!previewGeneration.current.isCurrent(requestToken) || companyIdRef.current !== targetCid) return;
+      if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") return;
       toast.error("Preview unavailable", err.response?.data?.error || err.message);
       setPreviewFinding(null);
     } finally {
-      setLoadingPreview(false);
+      if (previewGeneration.current.isCurrent(requestToken)) setLoadingPreview(false);
     }
   };
 
   const executeFix = async () => {
     if (!previewFinding) return;
+    const targetCid = activeCompanyId || companyId;
+    const targetFinding = previewFinding;
+    if (!targetCid) return;
+    const mutationToken = previewGeneration.current.begin();
     setExecutingFix(true);
     try {
       const res = await api.post(
-        `/api/v1/accounting/health/findings/${previewFinding.id}/fix/`,
-        { company_id: companyId },
-        { headers: { "X-Company-ID": companyId } }
+        `/api/v1/accounting/health/findings/${targetFinding.id}/fix/`,
+        { company_id: targetCid },
+        { headers: { "X-Company-ID": targetCid } }
       );
 
       toast.success(
-        "Fix applied successfully",
+        companyIdRef.current === targetCid ? "Fix applied successfully" : "Fix applied to the original company",
         res.data.reversal_voucher_number
           ? `Created Reversal ${res.data.reversal_voucher_number} & Correction ${res.data.correction_voucher_number}. Accounting history preserved.`
           : res.data.message || "Ledger balances updated."
@@ -276,14 +317,14 @@ export default function HealthPage() {
 
       // Invalidate offlineDb cache to ensure immediate two-way synchronization in UI
       try {
-        if (previewFinding.evidence?.primary_category_id) {
-          await offlineDb.masters.delete(`category_products_${previewFinding.evidence.primary_category_id}`);
+        if (targetFinding.evidence?.primary_category_id) {
+          await offlineDb.masters.delete(`category_products_${targetFinding.evidence.primary_category_id}`);
         }
-        if (previewFinding.evidence?.duplicate_category_id) {
-          await offlineDb.masters.delete(`category_products_${previewFinding.evidence.duplicate_category_id}`);
+        if (targetFinding.evidence?.duplicate_category_id) {
+          await offlineDb.masters.delete(`category_products_${targetFinding.evidence.duplicate_category_id}`);
         }
-        if (previewFinding.evidence?.duplicate_voucher_id) {
-          await offlineDb.syncedVouchers.delete(previewFinding.evidence.duplicate_voucher_id);
+        if (targetFinding.evidence?.duplicate_voucher_id) {
+          await offlineDb.syncedVouchers.delete(targetFinding.evidence.duplicate_voucher_id);
           await offlineDb.syncedLedgers.clear();
         }
         await offlineDb.masters.delete('categories');
@@ -293,14 +334,16 @@ export default function HealthPage() {
         console.warn("Could not invalidate offlineDb cache after fix:", cacheErr);
       }
 
-      setPreviewFinding(null);
-      setPreviewData(null);
-      fetchHealthReport();
+      if (companyIdRef.current === targetCid && previewGeneration.current.isCurrent(mutationToken)) {
+        setPreviewFinding(null);
+        setPreviewData(null);
+        void fetchHealthReport(targetCid);
+      }
     } catch (err: any) {
       console.error(err);
-      toast.error("Fix failed", err.response?.data?.error || err.message);
+      if (companyIdRef.current === targetCid) toast.error("Fix failed", err.response?.data?.error || err.message);
     } finally {
-      setExecutingFix(false);
+      if (companyIdRef.current === targetCid && previewGeneration.current.isCurrent(mutationToken)) setExecutingFix(false);
     }
   };
 

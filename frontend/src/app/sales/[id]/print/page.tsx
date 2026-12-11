@@ -1812,6 +1812,11 @@ export default function PrintInvoicePage() {
             margin: 0 !important;
             padding: 0 !important;
           }
+          ::-webkit-scrollbar {
+            display: none !important;
+            width: 0 !important;
+            height: 0 !important;
+          }
           .print\\:hidden {
             display: none !important;
           }
@@ -1833,7 +1838,9 @@ export default function PrintInvoicePage() {
               margin: 4mm 5mm;
             }
             html, body {
-              height: 100% !important;
+              height: auto !important;
+              min-height: 0 !important;
+              overflow: visible !important;
               margin: 0 !important;
               padding: 0 !important;
               background-color: #ffffff !important;
@@ -1842,19 +1849,18 @@ export default function PrintInvoicePage() {
             }
             .invoice-print-wrapper {
               box-sizing: border-box !important;
-              display: flex !important;
-              flex-direction: column !important;
+              display: block !important;
               width: 100% !important;
               max-width: 100% !important;
               min-width: 0 !important;
-              height: 100% !important;
-              min-height: 270mm !important;
-              max-height: 275mm !important;
+              height: auto !important;
+              min-height: 0 !important;
+              max-height: none !important;
               padding: 0 !important;
               margin: 0 auto !important;
               page-break-inside: avoid !important;
               break-inside: avoid !important;
-              overflow: hidden !important;
+              overflow: visible !important;
             }
             .invoice-print-wrapper:not(:last-child) {
               page-break-after: always !important;
@@ -1864,22 +1870,21 @@ export default function PrintInvoicePage() {
               page-break-after: auto !important;
               break-after: auto !important;
             }
-            .invoice-print-wrapper > div {
+            .invoice-print-wrapper > .invoice-sheet-scale-box {
               box-sizing: border-box !important;
               width: 100% !important;
               max-width: 100% !important;
               min-width: 0 !important;
-              height: 100% !important;
+              height: 272mm !important;
               min-height: 270mm !important;
-              max-height: 275mm !important;
+              max-height: 276mm !important;
               display: flex !important;
               flex-direction: column !important;
-              flex: 1 1 auto !important;
               margin: 0 !important;
               padding: 0 !important;
               transform: none !important;
               position: static !important;
-              overflow: hidden !important;
+              overflow: visible !important;
             }
             #invoice-sheet, .invoice-print-sheet {
               box-sizing: border-box !important;
@@ -1924,18 +1929,24 @@ export default function PrintInvoicePage() {
               display: flex !important;
               flex-direction: column !important;
             }
+            #invoice-sheet .border-black,
+            .invoice-print-sheet .border-black {
+              border-color: #000000 !important;
+            }
             #invoice-sheet .invoice-items-table-container,
             .invoice-print-sheet .invoice-items-table-container {
-              flex: 1 1 0% !important;
+              flex: 1 1 auto !important;
               min-height: 40px !important;
               display: flex !important;
               flex-direction: column !important;
-              overflow: hidden !important;
+              border-bottom: 1px solid #000000 !important;
+              overflow: visible !important;
             }
             #invoice-sheet .invoice-items-table-container table,
             .invoice-print-sheet .invoice-items-table-container table {
               width: 100% !important;
               height: 100% !important;
+              flex: 1 1 auto !important;
               display: table !important;
               border-collapse: collapse !important;
             }
@@ -1949,7 +1960,12 @@ export default function PrintInvoicePage() {
             }
             #invoice-sheet .invoice-items-table-container tr.filler-row,
             .invoice-print-sheet .invoice-items-table-container tr.filler-row {
-              height: auto !important;
+              height: 100% !important;
+            }
+            #invoice-sheet .invoice-items-table-container tr.filler-row td,
+            .invoice-print-sheet .invoice-items-table-container tr.filler-row td {
+              height: 100% !important;
+              border-color: #000000 !important;
             }
             `
           }
@@ -2768,7 +2784,7 @@ export default function PrintInvoicePage() {
         </div>
       ) : (
         /* ================= A4 STANDARD TAX INVOICE LAYOUT ================= */
-        <div className="w-full overflow-x-auto p-2 sm:p-8 flex flex-col items-center justify-start bg-slate-200 print:bg-white print:p-0">
+        <div className="w-full overflow-x-auto print:overflow-visible p-2 sm:p-8 flex flex-col items-center justify-start bg-slate-200 print:bg-white print:p-0">
           
           {/* Mobile Screen Scaling Controls Pill */}
           {viewportWidth < 794 && (
@@ -2815,7 +2831,7 @@ export default function PrintInvoicePage() {
                         }
                       : undefined
                   }
-                  className="print:block print:w-full print:h-full print:max-h-full print:overflow-visible transition-all flex justify-center"
+                  className="invoice-sheet-scale-box print:block print:w-full print:h-full print:max-h-full print:overflow-visible transition-all flex justify-center"
                 >
                   {renderA4Sheet(sheet, sheetIdx, allSheets.length)}
                 </div>

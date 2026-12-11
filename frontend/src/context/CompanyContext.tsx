@@ -1,8 +1,9 @@
 "use client";
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import api from "@/utils/api";
 import { isAuthenticated } from "@/utils/auth";
 import { offlineDb, safePurgeTenantData } from "@/lib/db/offlineDb";
+import { RequestGeneration } from "@/lib/async/request-generation";
 
 export interface CompanySettings {
   enable_barcode_scanning?: boolean;
@@ -48,10 +49,13 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
   const [availableCompanies, setAvailableCompanies] = useState<Company[]>([]);
   const [activeCompany, setActiveCompanyState] = useState<Company | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const companyRequests = useRef(new RequestGeneration());
 
   // Safe client-side rehydration preventing React #418 SSR mismatch
   useEffect(() => {
+    const hydrationToken = companyRequests.current.begin();
     const hydrateTimer = setTimeout(() => {
+      if (!companyRequests.current.isCurrent(hydrationToken)) return;
       try {
         const cached = localStorage.getItem(CACHED_COMPANIES_KEY);
         if (cached) {
@@ -70,6 +74,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
 
       // Fallback: load companies from IndexedDB
       offlineDb.masters.get('all_companies').then((entry) => {
+        if (!companyRequests.current.isCurrent(hydrationToken)) return;
         if (entry?.data && Array.isArray(entry.data) && entry.data.length > 0) {
           const idbList = entry.data as Company[];
           setAvailableCompanies((prev) => (prev.length > 0 ? prev : idbList));
@@ -82,10 +87,15 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
         }
       }).catch(() => {});
     }, 0);
-    return () => clearTimeout(hydrateTimer);
+    return () => {
+      clearTimeout(hydrateTimer);
+      companyRequests.current.invalidate();
+    };
   }, []);
 
   const refreshCompanies = useCallback(async (): Promise<Company | null> => {
+    const requestToken = companyRequests.current.begin();
+    const isCurrent = () => companyRequests.current.isCurrent(requestToken);
     // If offline: skip network call immediately and use local cache
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       if (typeof window !== "undefined") {
@@ -93,7 +103,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
           const cached = localStorage.getItem(CACHED_COMPANIES_KEY);
           if (cached) {
             const list: Company[] = JSON.parse(cached);
-            if (Array.isArray(list) && list.length > 0) {
+            if (isCurrent() && Array.isArray(list) && list.length > 0) {
               setAvailableCompanies(list);
               const savedId = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("activeCompanyId");
               const selected = list.find((c) => c.id === savedId) || list[0];
@@ -106,6 +116,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         const entry = await offlineDb.masters.get('all_companies');
+        if (!isCurrent()) return null;
         if (entry?.data && Array.isArray(entry.data) && entry.data.length > 0) {
           const idbList = entry.data as Company[];
           setAvailableCompanies(idbList);
@@ -116,17 +127,18 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
           return selected;
         }
       } catch {}
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
       return null;
     }
 
     if (!isAuthenticated()) {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
       return null;
     }
 
     try {
       const res = await api.get('/api/v1/companies/');
+      if (!isCurrent() || !isAuthenticated()) return null;
 
       const list: Company[] = Array.isArray(res.data)
         ? res.data
@@ -169,13 +181,14 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
       return selected;
     } catch (err) {
+      if (!isCurrent() || !isAuthenticated()) return null;
       console.warn("Failed to fetch companies from cloud, falling back to local storage:", err);
       if (typeof window !== "undefined") {
         try {
           const cached = localStorage.getItem(CACHED_COMPANIES_KEY);
           if (cached) {
             const list: Company[] = JSON.parse(cached);
-            if (Array.isArray(list) && list.length > 0) {
+            if (isCurrent() && Array.isArray(list) && list.length > 0) {
               setAvailableCompanies(list);
               const savedId = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("activeCompanyId");
               const selected = list.find((c) => c.id === savedId) || list[0];
@@ -188,6 +201,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         const entry = await offlineDb.masters.get('all_companies');
+        if (!isCurrent()) return null;
         if (entry?.data && Array.isArray(entry.data) && entry.data.length > 0) {
           const idbList = entry.data as Company[];
           setAvailableCompanies(idbList);
@@ -198,7 +212,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
           return selected;
         }
       } catch {}
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
       return null;
     }
   }, []);
@@ -232,6 +246,8 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setActiveCompany = useCallback((company: Company) => {
+    companyRequests.current.invalidate();
+    setLoading(false);
     const prevId =
       activeCompany?.id ||
       (typeof window !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null);
@@ -243,13 +259,16 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
   }, [activeCompany, applyCompanyContext]);
 
   const switchCompany = useCallback(async (company: Company): Promise<void> => {
+    const switchToken = companyRequests.current.begin();
     const prevId =
       activeCompany?.id ||
       (typeof window !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null);
     if (prevId && company && prevId !== company.id) {
       await safePurgeTenantData(prevId);
     }
+    if (!companyRequests.current.isCurrent(switchToken)) return;
     applyCompanyContext(company);
+    setLoading(false);
   }, [activeCompany, applyCompanyContext]);
 
   useEffect(() => {
@@ -263,6 +282,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       void refreshCompanies();
     };
     const handleSessionCleared = () => {
+      companyRequests.current.invalidate();
       setAvailableCompanies([]);
       setActiveCompanyState(null);
       setLoading(false);
@@ -273,6 +293,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       clearTimeout(initTimer);
       window.removeEventListener("vouch:auth-session-updated", handleSessionUpdated);
       window.removeEventListener("vouch:auth-session-cleared", handleSessionCleared);
+      companyRequests.current.invalidate();
     };
   }, [refreshCompanies]);
 

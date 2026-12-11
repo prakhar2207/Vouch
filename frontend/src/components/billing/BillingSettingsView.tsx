@@ -18,6 +18,7 @@ import {
   AlertTriangle,
   ShieldCheck,
   XCircle,
+  Receipt,
 } from "lucide-react";
 import api, { API_BASE_URL } from "@/utils/api";
 import { useCompany } from "@/context/CompanyContext";
@@ -106,6 +107,8 @@ interface Invoice {
   pdf_path: string;
   refunded_amount_paise?: number;
   credit_note_number?: string;
+  recorded_voucher_id?: string | null;
+  recorded_voucher_number?: string | null;
 }
 
 interface Transaction {
@@ -131,6 +134,9 @@ export function BillingSettingsView() {
     ocr_deep_scans: 0,
   });
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [recordingInvoiceId, setRecordingInvoiceId] = useState<string | null>(null);
+  const [promptDismissed, setPromptDismissed] = useState(false);
+  const [isPostPurchaseActivation, setIsPostPurchaseActivation] = useState(false);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
@@ -187,6 +193,7 @@ export function BillingSettingsView() {
       if (typeof window !== "undefined") {
         const params = new URLSearchParams(window.location.search);
         if (params.get("activated") === "true") {
+          setIsPostPurchaseActivation(true);
           setFeedback({
             type: "success",
             message: "Subscription authorized! Your recurring plan is now active and your GST tax invoice is available below.",
@@ -287,6 +294,44 @@ export function BillingSettingsView() {
     }
   };
 
+  const handleRecordPurchase = async (invoiceId: string, invoiceNumber: string) => {
+    if (!activeCompany?.id) return;
+    setRecordingInvoiceId(invoiceId);
+    try {
+      const res = await api.post(
+        `/api/v1/billing/invoices/${invoiceId}/record-purchase/`,
+        { company_id: activeCompany.id }
+      );
+      if (res.data?.success) {
+        setInvoices((prev) =>
+          prev.map((inv) =>
+            inv.id === invoiceId
+              ? {
+                  ...inv,
+                  recorded_voucher_id: res.data.voucher_id,
+                  recorded_voucher_number: res.data.voucher_number,
+                }
+              : inv
+          )
+        );
+        setPromptDismissed(true);
+        setFeedback({
+          type: "success",
+          message:
+            res.data.message ||
+            `Subscription bill ${invoiceNumber} added to Purchase Bills (${res.data.voucher_number}).`,
+        });
+      }
+    } catch (err: unknown) {
+      setFeedback({
+        type: "error",
+        message: getBillingErrorMessage(err, "Could not add subscription bill to Purchase Bills."),
+      });
+    } finally {
+      setRecordingInvoiceId(null);
+    }
+  };
+
   if (!activeCompany) {
     return (
       <div className="p-8 text-center text-muted-foreground text-sm">
@@ -308,9 +353,59 @@ export function BillingSettingsView() {
   const deepDailyLimit = subInfo?.plan?.limits?.ocr_deep_daily ?? 0;
   const fastScansPercent = Math.min(100, Math.round((dailyUsage.ocr_fast_scans / (fastDailyLimit || 1)) * 100));
   const deepScansPercent = Math.min(100, Math.round((dailyUsage.ocr_deep_scans / (deepDailyLimit || 1)) * 100));
+  const latestUnrecordedPaidInvoice = invoices.find(
+    (inv) => inv.status === "paid" && !inv.recorded_voucher_id
+  );
 
   return (
     <div className="space-y-8 max-w-5xl">
+      {/* Opt-in prompt after subscription purchase */}
+      {isPostPurchaseActivation && !promptDismissed && latestUnrecordedPaidInvoice && (
+        <div className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5">
+            <Receipt className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-foreground">
+                Add this subscription bill to your Purchase Bills?
+              </p>
+              <p className="text-muted-foreground mt-0.5">
+                Record{" "}
+                <span className="font-mono font-semibold text-foreground">
+                  {latestUnrecordedPaidInvoice.invoice_number}
+                </span>{" "}
+                (₹{latestUnrecordedPaidInvoice.total_amount_rupees}) as a Software &amp; SaaS
+                Subscription expense with Input GST in your company accounts.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() =>
+                void handleRecordPurchase(
+                  latestUnrecordedPaidInvoice.id,
+                  latestUnrecordedPaidInvoice.invoice_number
+                )
+              }
+              disabled={recordingInvoiceId === latestUnrecordedPaidInvoice.id}
+              className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground font-semibold hover:bg-primary/90 inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {recordingInvoiceId === latestUnrecordedPaidInvoice.id ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Receipt className="w-3.5 h-3.5" />
+              )}
+              <span>Add to Purchase Bills</span>
+            </button>
+            <button
+              onClick={() => setPromptDismissed(true)}
+              className="px-2.5 py-1.5 rounded-lg text-muted-foreground hover:bg-muted font-medium"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Feedback Alert */}
       {feedback && (
         <div
@@ -651,14 +746,42 @@ export function BillingSettingsView() {
                       )}
                     </td>
                     <td className="py-3 px-4 text-center">
-                      <button
-                        onClick={() => handleDownloadInvoice(inv.id, inv.invoice_number)}
-                        className="p-1.5 rounded-lg hover:bg-muted text-primary inline-flex items-center gap-1 text-xs font-semibold"
-                        title="Download PDF"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>PDF</span>
-                      </button>
+                      <div className="inline-flex items-center gap-2 flex-wrap justify-center">
+                        <button
+                          onClick={() => handleDownloadInvoice(inv.id, inv.invoice_number)}
+                          className="p-1.5 rounded-lg hover:bg-muted text-primary inline-flex items-center gap-1 text-xs font-semibold"
+                          title="Download PDF"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>PDF</span>
+                        </button>
+                        {inv.recorded_voucher_id ? (
+                          <Link
+                            href="/purchases"
+                            className="px-2 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1 text-[11px] font-semibold hover:bg-emerald-500/20"
+                            title={`Recorded as ${inv.recorded_voucher_number || "Purchase Bill"}`}
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>In Purchases</span>
+                          </Link>
+                        ) : (
+                          (inv.status === "paid" || inv.status === "partially_refunded") && (
+                            <button
+                              onClick={() => void handleRecordPurchase(inv.id, inv.invoice_number)}
+                              disabled={recordingInvoiceId === inv.id}
+                              className="px-2 py-1 rounded-lg border border-border hover:bg-muted text-foreground inline-flex items-center gap-1 text-[11px] font-semibold disabled:opacity-50"
+                              title="Record this subscription bill as an expense in Purchase Bills"
+                            >
+                              {recordingInvoiceId === inv.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Receipt className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+                              )}
+                              <span>Add to Purchases</span>
+                            </button>
+                          )
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

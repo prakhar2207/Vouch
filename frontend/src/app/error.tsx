@@ -2,6 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import {
+  attemptAutoChunkRecovery,
+  clearCachesAndReload,
+  isChunkLoadError,
+} from '@/lib/chunk-recovery';
 
 export default function ErrorBoundary({
   error,
@@ -11,31 +16,25 @@ export default function ErrorBoundary({
   reset: () => void;
 }) {
   const [clearing, setClearing] = useState(false);
+  const isChunkErr = isChunkLoadError(error);
 
   useEffect(() => {
     console.error('[ErrorBoundary caught error]:', error);
+    if (attemptAutoChunkRecovery(error)) {
+      setClearing(true);
+    }
   }, [error]);
 
   const handleClearCacheAndReload = async () => {
     setClearing(true);
     try {
       if (typeof window !== 'undefined') {
-        if ('caches' in window) {
-          const keys = await caches.keys();
-          await Promise.all(keys.map((k) => caches.delete(k)));
-        }
-        if ('serviceWorker' in navigator) {
-          const regs = await navigator.serviceWorker.getRegistrations();
-          for (const reg of regs) {
-            await reg.unregister();
-          }
-        }
         sessionStorage.clear();
       }
     } catch (e) {
       console.warn('Cache clearing error:', e);
     }
-    window.location.href = '/dashboard';
+    await clearCachesAndReload();
   };
 
   return (
@@ -44,9 +43,13 @@ export default function ErrorBoundary({
         <div className="w-12 h-12 rounded-2xl bg-destructive/15 text-destructive flex items-center justify-center font-bold text-xl border border-destructive/20 shadow-xs">
           ⚠️
         </div>
-        <h2 className="text-xl sm:text-2xl font-bold tracking-tight">Something went wrong!</h2>
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
+          {isChunkErr && clearing ? 'Updating to latest version...' : 'Something went wrong!'}
+        </h2>
         <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
-          An unexpected error occurred while loading this view on your device.
+          {isChunkErr
+            ? 'A newer version of SriLekh was deployed. Refreshing cached app assets now.'
+            : 'An unexpected error occurred while loading this view on your device.'}
         </p>
 
         {error?.message && (

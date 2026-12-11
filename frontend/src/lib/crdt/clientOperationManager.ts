@@ -598,13 +598,15 @@ export class ClientOperationManager {
             }
           }
         } else {
+          const isTerminalReject =
+            res.status === 400 || res.status === 403 || res.status === 404 || res.status === 409 || res.status === 422;
           for (const item of items) {
             if (item.id) {
-              const newRetryCount = (item.retryCount || 0) + 1;
+              const newRetryCount = isTerminalReject ? 10 : (item.retryCount || 0) + 1;
               await offlineDb.outboxQueue.update(item.id, {
                 status: "FAILED",
                 retryCount: newRetryCount,
-                nextRetryAt: Date.now() + Math.pow(2, newRetryCount) * 1000,
+                nextRetryAt: isTerminalReject ? undefined : Date.now() + Math.pow(2, newRetryCount) * 1000,
                 lastError: `HTTP ${res.status}`
               });
             }

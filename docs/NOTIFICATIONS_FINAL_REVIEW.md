@@ -1,8 +1,8 @@
 # Notifications Final Review
 
-**Verdict: CONDITIONAL PASS — NOT PRODUCTION CERTIFIED**  
-**Source:** `fix/books-health`, `81aa9d73380865ac67c47d355b5b11990b56edaa`  
-**Target:** `origin/main`, `71440254a7d68192f07d7d67523aa523538137d4`  
+**Round 2.3 Verdict: NOT VERIFIED — GitHub Actions pending**
+**Source:** `fix/books-health`, `81aa9d73380865ac67c47d355b5b11990b56edaa`
+**Target:** `origin/main`, `d0149d830881b17ecebe078691b6b6e63c62324d`
 **Review date:** 2026-12-06
 
 ## Backend lifecycle and tenant authorization
@@ -28,3 +28,14 @@ The source commit’s exact GitHub check failed during the frontend audit step, 
 ## Merge decision
 
 No merge or push was performed. The CI failure and outstanding frontend response-scope race prevent a PASS.
+
+## Round 2.3 remediation addendum
+
+**Remediation base:** `d0149d830881b17ecebe078691b6b6e63c62324d`
+**Verified code candidate:** `86cb0494057c48d9ecce67532cc7ae21057ed29f` on `codex/books-health-round2-3`
+
+Notification polling is tied to `CompanyContext.companyId`, sends `X-Company-ID`, aborts superseded reads, and rejects responses unless both generation and company still match. The bell hides data whose stored company ID differs from the active company. Logout clears results, counts, and toast IDs; effect cleanup clears the timer, removes auth listeners, invalidates the generation, and aborts the active poll. Read mutations capture the company and only trigger a refresh if it is still active. Frontend cancellation does not cancel an already-sent backend mutation.
+
+Unseen unread IDs are tracked per company; the initial list is silent, and later polls toast each new unread ID once. Company-switch, late-poll, unmount, logout, and toast-deduplication helper tests pass as part of **22/22 focused** and **76/76 full frontend tests**. Backend authorization/persistence code was not changed in the remediation commits; the original source commit's backend notification service change is included unchanged.
+
+The exact production dependency audit is clear; see the Books Health addendum for package paths, fixed versions, and the remaining dev-only `tar` advisory. No Web Push retry/outbox was introduced; push remains best effort. Vercel passed for pushed head `0d1dc8c7f4ac104529714d0b7ce04f2d01f58840`; GitHub Actions remains pending because no PR was opened. The verdict remains **NOT VERIFIED**.

@@ -72,6 +72,7 @@ export default function CategoryDetailPage() {
   const { activeCompany, companyId: activeCompanyId } = useCompany();
 
   const [category, setCategory] = useState<any>(null);
+  const [allCategories, setAllCategories] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -158,7 +159,9 @@ export default function CategoryDetailPage() {
       offlineDb.masters.put({ key: `company_${cid}`, data: comp, updatedAt: Date.now() }).catch(() => {});
 
       const catRes = await api.get(`/api/v1/inventory/categories/${cid}/`);
-      const cat = (catRes.data.data || []).find((c: any) => c.id === categoryId);
+      const catList = catRes.data.data || [];
+      setAllCategories(catList);
+      const cat = catList.find((c: any) => c.id === categoryId);
       if (cat) {
         setCategory(cat);
         offlineDb.masters.put({ key: `category_${categoryId}`, data: cat, updatedAt: Date.now() }).catch(() => {});
@@ -296,6 +299,7 @@ export default function CategoryDetailPage() {
       name: p.name,
       alias: p.alias || '',
       brand: p.brand || '',
+      category_id: p.category_id || categoryId,
       barcode: p.barcode || '',
       description: p.description || '',
       attributes: p.attributes ? { ...p.attributes } : {},
@@ -333,6 +337,22 @@ export default function CategoryDetailPage() {
         payload
       );
       if (res.data.success) {
+        const movedToOtherCategory = Boolean(editData.category_id && editData.category_id !== categoryId);
+        if (movedToOtherCategory) {
+          setProducts(prev => {
+            const updated = prev
+              .filter(p => p.id !== productId)
+              .map(p => p.variants ? { ...p, variants: p.variants.filter((v: any) => v.id !== productId) } : p);
+            offlineDb.masters.put({ key: `category_products_${categoryId}`, data: updated, updatedAt: Date.now() }).catch(() => {});
+            return updated;
+          });
+          offlineDb.masters.delete(`category_products_${editData.category_id}`).catch(() => {});
+          const targetCat = allCategories.find((c: any) => c.id === editData.category_id);
+          setEditingId(null);
+          setEditData({});
+          toast.success(`Moved item to ${targetCat?.name || 'selected category'}!`);
+          return;
+        }
         setProducts(prev => {
           const updated = prev.map(p => {
             if (p.id === productId) return { ...p, ...payload };
@@ -1292,13 +1312,29 @@ export default function CategoryDetailPage() {
                           {/* Brand */}
                           <td className="p-3.5 align-middle">
                             {isEditing ? (
-                              <input
-                                type="text"
-                                value={editData.brand}
-                                onChange={e => setEditData({ ...editData, brand: e.target.value })}
-                                placeholder="Brand"
-                                className="bg-muted/40 border border-border text-foreground px-2 py-1 rounded w-full text-xs outline-none"
-                              />
+                              <div className="space-y-1.5">
+                                <input
+                                  type="text"
+                                  value={editData.brand}
+                                  onChange={e => setEditData({ ...editData, brand: e.target.value })}
+                                  placeholder="Brand"
+                                  className="bg-muted/40 border border-border text-foreground px-2 py-1 rounded w-full text-xs outline-none"
+                                />
+                                {allCategories.length > 0 && (
+                                  <select
+                                    value={editData.category_id || categoryId}
+                                    onChange={e => setEditData({ ...editData, category_id: e.target.value })}
+                                    title="Move item to another category"
+                                    className="bg-muted/40 border border-border text-foreground px-1.5 py-1 rounded w-full text-[11px] outline-none"
+                                  >
+                                    {allCategories.map((catItem: any) => (
+                                      <option key={catItem.id} value={catItem.id}>
+                                        {catItem.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                              </div>
                             ) : v.brand ? (
                               <span className="bg-blue-50 text-blue-700 border border-blue-200 dark:bg-zinc-800 dark:text-blue-400 dark:border-blue-500/20 text-xs px-2 py-0.5 rounded font-bold font-mono">
                                 {v.brand}

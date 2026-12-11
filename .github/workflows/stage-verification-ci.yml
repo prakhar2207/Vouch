@@ -151,6 +151,87 @@ jobs:
           print("CI_OUTBOX_TASK_RESULT:", out)
           PY
 
+  gst-postgresql-verification:
+    name: GST Unified Workspace & Concurrency (PG16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gst_ci_user
+          POSTGRES_PASSWORD: gst_ci_ephemeral_password
+          POSTGRES_DB: gst_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Provision Ephemeral Test GST Encryption Key
+        run: |
+          EPHEMERAL_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          echo "::add-mask::$EPHEMERAL_KEY"
+          echo "GST_ENCRYPTION_KEY=$EPHEMERAL_KEY" >> $GITHUB_ENV
+
+      - name: Verify PostgreSQL 16 Readiness & Non-SQLite Backend
+        env:
+          ENVIRONMENT: staging
+          DEBUG: 'False'
+          SECURE_SSL_REDIRECT: 'False'
+          SECRET_KEY: 'ci-gst-ephemeral-secret-key-not-production'
+          DATABASE_URL: 'postgresql://gst_ci_user:gst_ci_ephemeral_password@127.0.0.1:5432/gst_ci_test'
+          TESTING_DATABASE_URL: 'postgresql://gst_ci_user:gst_ci_ephemeral_password@127.0.0.1:5432/gst_ci_test'
+        run: |
+          pg_isready -h 127.0.0.1 -p 5432 -U gst_ci_user -d gst_ci_test
+          PGPASSWORD=gst_ci_ephemeral_password psql -h 127.0.0.1 -U gst_ci_user -d gst_ci_test -c "SELECT version();"
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python - << 'PY'
+          import os, sys, django
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+          sys.argv = ["manage.py", "test"]
+          django.setup()
+          from django.conf import settings
+          engine = settings.DATABASES["default"]["ENGINE"]
+          print("CI_TEST_DB_ENGINE:", engine)
+          assert "postgresql" in engine, f"Refusing non-PostgreSQL test backend: {engine}"
+          PY
+
+      - name: Run GST Suites & PostgreSQL Concurrency Tests (PG16)
+        env:
+          ENVIRONMENT: staging
+          DEBUG: 'False'
+          SECURE_SSL_REDIRECT: 'False'
+          SECRET_KEY: 'ci-gst-ephemeral-secret-key-not-production'
+          DATABASE_URL: 'postgresql://gst_ci_user:gst_ci_ephemeral_password@127.0.0.1:5432/gst_ci_test'
+          TESTING_DATABASE_URL: 'postgresql://gst_ci_user:gst_ci_ephemeral_password@127.0.0.1:5432/gst_ci_test'
+          REQUIRE_POSTGRES_CONCURRENCY_TESTS: '1'
+        run: |
+          python manage.py test \
+            apps.gst.tests_unified_workspace \
+            apps.gst.tests_round2_4_7_gstr2b_sync \
+            apps.gst.tests_round2_compliance \
+            apps.gst.tests_round2_5_2_pg_concurrency \
+            apps.gst.tests_round2_6_filing_lifecycle \
+            --verbosity=2
+
   frontend-and-android-ci-build:
     name: Frontend Audit/Tests & Unsigned Android AAB/APK Compile (JDK 21 + SDK 36)
     runs-on: ubuntu-latest

@@ -167,6 +167,8 @@ class BillingInvoiceSerializer(serializers.ModelSerializer):
     sgst_amount_rupees = serializers.SerializerMethodField()
     igst_amount_rupees = serializers.SerializerMethodField()
     total_amount_rupees = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
+    recorded_voucher_id = serializers.SerializerMethodField()
+    recorded_voucher_number = serializers.SerializerMethodField()
 
     class Meta:
         model = BillingInvoice
@@ -198,6 +200,8 @@ class BillingInvoiceSerializer(serializers.ModelSerializer):
             'status',
             'invoice_date',
             'pdf_path',
+            'recorded_voucher_id',
+            'recorded_voucher_number',
             'created_at',
         ]
 
@@ -209,6 +213,30 @@ class BillingInvoiceSerializer(serializers.ModelSerializer):
 
     def get_igst_amount_rupees(self, obj) -> Decimal:
         return Decimal(obj.igst_amount_paise) / Decimal(100)
+
+    def _get_recorded_voucher(self, obj):
+        v_map = self.context.get('recorded_vouchers_map')
+        if v_map is not None:
+            return v_map.get(obj.invoice_number)
+        from apps.accounting.models import Voucher
+        return (
+            Voucher.objects.filter(
+                company=obj.company,
+                voucher_type='PURCHASE',
+                reference_number=obj.invoice_number,
+            )
+            .exclude(status__in=['CANCELLED', 'REVERSED', 'SUPERSEDED'])
+            .only('id', 'voucher_number')
+            .first()
+        )
+
+    def get_recorded_voucher_id(self, obj):
+        vch = self._get_recorded_voucher(obj)
+        return str(vch.id) if vch else None
+
+    def get_recorded_voucher_number(self, obj):
+        vch = self._get_recorded_voucher(obj)
+        return vch.voucher_number if vch else None
 
 
 class CheckoutOrderRequestSerializer(serializers.Serializer):
