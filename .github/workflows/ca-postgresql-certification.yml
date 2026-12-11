@@ -1,0 +1,123 @@
+name: CA PostgreSQL 16 Certification
+
+on:
+  push:
+    branches:
+      - 'feat/ca-practice-workspace-complete'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ca-postgresql-16-certification:
+    name: CA PostgreSQL 16 Certification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: srilekh_test
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: srilekh_ca_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U srilekh_test -d srilekh_ca_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      ENVIRONMENT: staging
+      DEBUG: 'False'
+      SECURE_SSL_REDIRECT: 'False'
+      SECRET_KEY: 'ci-ephemeral-ca-pg16-certification-secret'
+      DATABASE_URL: 'postgresql://srilekh_test:test_password@127.0.0.1:5432/srilekh_ca_test'
+      TESTING_DATABASE_URL: 'postgresql://srilekh_test:test_password@127.0.0.1:5432/srilekh_ca_test'
+      USE_POSTGRES_TEST: '1'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Backend Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Provision Ephemeral GST Encryption Key
+        run: |
+          EPHEMERAL_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          echo "::add-mask::$EPHEMERAL_KEY"
+          echo "GST_ENCRYPTION_KEY=$EPHEMERAL_KEY" >> $GITHUB_ENV
+
+      - name: Fail-Fast PostgreSQL 16 Verification
+        run: |
+          python -c "
+          import os, django
+          os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+          django.setup()
+          from django.db import connection
+          assert connection.vendor == 'postgresql', f'Expected postgresql, got {connection.vendor}'
+          db_name = connection.settings_dict.get('NAME')
+          host = connection.settings_dict.get('HOST')
+          assert db_name == 'srilekh_ca_test', f'Unexpected DB name: {db_name}'
+          assert 'neon' not in str(host).lower(), f'Refusing external Neon host: {host}'
+          with connection.cursor() as cur:
+              cur.execute('SHOW server_version;')
+              ver = cur.fetchone()[0]
+          print(f'Verified PostgreSQL vendor={connection.vendor}, db={db_name}, version={ver}')
+          assert ver.startswith('16'), f'Expected PostgreSQL 16, got {ver}'
+          "
+
+      - name: Django System & Migration Verification
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python -c "
+          import os, django
+          os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+          django.setup()
+          from django.db import connection
+          with connection.cursor() as cur:
+              cur.execute(\"\"\"
+                  SELECT column_name FROM information_schema.columns
+                  WHERE table_name = 'ca_practice_taxworkspace' AND column_name = 'period_regime';
+              \"\"\")
+              assert cur.fetchone() is not None, 'Missing period_regime column on ca_practice_taxworkspace'
+          print('Verified ca_practice_taxworkspace.period_regime and migrations 0001-0004 applied.')
+          "
+
+      - name: Run Full CA, Notifications & Accounts Suite on PostgreSQL 16
+        run: |
+          set -o pipefail
+          python manage.py test apps.ca_practice apps.notifications apps.accounts --verbosity=2 2>&1 | tee pg16_test_output.log
+
+      - name: Fail If PostgreSQL Concurrency Tests Were Skipped
+        run: |
+          python -c "
+          with open('pg16_test_output.log', 'r', encoding='utf-8') as f:
+              log = f.read()
+          for name in [
+              'test_1_concurrent_invitation_acceptance_exactly_one_succeeds',
+              'test_2_concurrent_duplicate_engagement_requests_prevented',
+              'test_3_concurrent_scope_updates_serialized_cleanly',
+              'test_4_concurrent_revocation_and_access_respects_final_state',
+              'test_5_concurrent_tax_workpaper_saves_preserve_unique_versions',
+              'test_6_concurrent_compliance_obligation_generation_no_duplicates',
+          ]:
+              assert name in log, f'Missing concurrency test in output: {name}'
+              for line in log.splitlines():
+                  if name in line and 'skipped' in line.lower():
+                      raise AssertionError(f'PostgreSQL concurrency test was SKIPPED: {line}')
+          print('Verified all 6 PostgreSQL concurrency tests executed and were NOT skipped.')
+          "
