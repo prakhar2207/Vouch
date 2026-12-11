@@ -32,6 +32,11 @@ class TaxWorkspace(models.Model):
         ('ITA_1961', 'Income-tax Act, 1961 (Historical)'),
     )
 
+    PERIOD_REGIME_CHOICES = (
+        ('NEW_ACT_TAX_YEAR', 'Income-tax Act, 2025 — Tax Year (2026-27 onwards)'),
+        ('OLD_ACT_ASSESSMENT_YEAR', 'Income-tax Act, 1961 — Assessment Year (up to AY 2026-27 / FY 2025-26)'),
+    )
+
     STATUS_CHOICES = (
         ('DRAFT', 'Draft Saved'),
         ('PREPARED', 'Prepared'),
@@ -50,6 +55,7 @@ class TaxWorkspace(models.Model):
     company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='ca_tax_workspaces')
     financial_year = models.CharField(max_length=15, db_index=True)
     tax_year = models.CharField(max_length=15, db_index=True)
+    period_regime = models.CharField(max_length=32, choices=PERIOD_REGIME_CHOICES, default='NEW_ACT_TAX_YEAR', db_index=True)
     legal_regime = models.CharField(max_length=20, choices=REGIME_CHOICES, default='ITA_2025')
     form_code = models.CharField(max_length=24, choices=FORM_CHOICES, db_index=True)
     schema_version = models.CharField(max_length=32, default='2026.1-PROVISIONAL')
@@ -62,7 +68,7 @@ class TaxWorkspace(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        unique_together = ('engagement', 'tax_year', 'form_code')
+        unique_together = ('engagement', 'tax_year', 'period_regime', 'form_code')
         ordering = ['-updated_at']
 
 

@@ -11,6 +11,7 @@ export default function CATaxWorkspaceIndexPage() {
   const [workspaces, setWorkspaces] = useState<any[]>([]);
   const [engagementId, setEngagementId] = useState('');
   const [taxYear, setTaxYear] = useState('2026-27');
+  const [periodRegime, setPeriodRegime] = useState<'NEW_ACT_TAX_YEAR' | 'OLD_ACT_ASSESSMENT_YEAR'>('NEW_ACT_TAX_YEAR');
   const [formCode, setFormCode] = useState('FORM_26');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -44,8 +45,9 @@ export default function CATaxWorkspaceIndexPage() {
     try {
       await caApi.createTaxWorkspace({
         engagement_id: engagementId,
-        financial_year: taxYear,
+        financial_year: periodRegime === 'OLD_ACT_ASSESSMENT_YEAR' && taxYear === '2026-27' ? '2025-26' : taxYear,
         tax_year: taxYear,
+        period_regime: periodRegime,
         form_code: formCode,
       });
       await load();
@@ -85,21 +87,22 @@ export default function CATaxWorkspaceIndexPage() {
                 ))}
               </select>
             </div>
-            <div className="w-full sm:w-36">
-              <label className="block text-xs font-medium mb-1">Tax Year</label>
+            <div className="w-full sm:w-52">
+              <label className="block text-xs font-medium mb-1">Reporting Period & Regime</label>
               <select
-                value={taxYear}
+                value={`${periodRegime}:${taxYear}`}
                 onChange={(e) => {
-                  const yr = e.target.value;
+                  const [reg, yr] = e.target.value.split(':');
+                  setPeriodRegime(reg as 'NEW_ACT_TAX_YEAR' | 'OLD_ACT_ASSESSMENT_YEAR');
                   setTaxYear(yr);
-                  if (yr === '2026-27') setFormCode('FORM_26');
-                  if (yr === '2025-26') setFormCode('FORM_3CB_3CD');
+                  if (reg === 'NEW_ACT_TAX_YEAR') setFormCode('FORM_26');
+                  else setFormCode('FORM_3CB_3CD');
                 }}
                 className="w-full px-3 py-2 text-xs rounded-lg border border-border bg-background"
               >
-                <option value="2026-27">2026-27 (ITA 2025)</option>
-                <option value="2025-26">2025-26 (Legacy)</option>
-                <option value="2024-25">2024-25 (Legacy)</option>
+                <option value="NEW_ACT_TAX_YEAR:2026-27">Tax Year 2026-27 (ITA 2025)</option>
+                <option value="OLD_ACT_ASSESSMENT_YEAR:2026-27">FY 2025-26 / AY 2026-27 (ITA 1961)</option>
+                <option value="OLD_ACT_ASSESSMENT_YEAR:2025-26">FY 2024-25 / AY 2025-26 (ITA 1961)</option>
               </select>
             </div>
             <div className="w-full sm:w-48">

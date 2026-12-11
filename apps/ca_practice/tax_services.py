@@ -21,11 +21,25 @@ from apps.ca_practice.tax_models import (
 
 
 FORM_26_PARTS_METADATA = {
-    'part_a': 'General Information & Taxpayer Identification (Sec 63 / Rule 47)',
-    'part_b': 'Books of Account, Accounting Method & Financial Disclosures',
-    'part_c': 'Statutory Allowances, Disallowances, Deductions & Tax Compliance',
-    'part_d': 'CA Certification, Qualifications & UDIN Particulars',
-    'schema_notice': 'Structured per Income-tax Act, 2025 Sec 63 & Rules, 2026 Rule 47; official ITD JSON utility schema verification pending.',
+    'gazette_structure': {
+        'part_a': 'Particulars of Assessee (Notified Rules, 2026)',
+        'part_b': 'Statement of Particulars u/s 63 (Notified Rules, 2026)',
+        'part_c': 'Audit Report where accounts audited under another law (3CA equiv.)',
+        'part_d': 'Audit Report where accounts NOT audited under another law (3CB equiv.)',
+    },
+    'itd_faq_guidance_structure': {
+        'part_a': 'Audit Report (audited under another law — 3CA equiv.)',
+        'part_b': 'Audit Report (not audited under another law — 3CB equiv.)',
+        'part_c': 'Particulars of Assessee (Clauses 1–8)',
+        'part_d': 'Statement of Particulars (Clauses 9–53, 11 thematic categories)',
+    },
+    'reconciliation_status': 'REQUIRES_LEGAL_REVIEW',
+    'schema_notice': (
+        'Income-tax Act, 2025 Sec 63 & Income-tax Rules, 2026 Rule 47. '
+        'Gazette vs ITD FAQ/Guidance Note part-ordering discrepancy documented; '
+        'official ITD Form 26 JSON/XML utility schema is pending publication. '
+        'Authoritative electronic export and live filing remain disabled.'
+    ),
 }
 
 
@@ -63,25 +77,62 @@ class CARestrictedTaxAccessService:
 
 
 class TaxFormVersioningService:
-    """Selects Form 26 (Tax Year 2026-27+) vs Legacy Forms 3CA/3CB/3CD (historical periods)."""
+    """
+    Period-regime-aware form versioning:
+    - OLD_ACT_ASSESSMENT_YEAR (e.g., FY 2025-26 / AY 2026-27 and earlier) -> Legacy Forms 3CA/3CB/3CD
+    - NEW_ACT_TAX_YEAR (Tax Year 2026-27 onwards) -> Form No. 26 (ITA 2025 Sec 63 / Rule 47)
+    Never relies solely on `year >= '2026-27'` string comparisons.
+    """
 
     @staticmethod
-    def resolve_form_for_period(tax_year: str, requested_form: str = None) -> Dict[str, str]:
-        start_yr = int(tax_year.split('-')[0])
+    def resolve_period_regime(*, financial_year: str = '', tax_year: str = '', period_regime: str = None) -> str:
+        if period_regime in ('OLD_ACT_ASSESSMENT_YEAR', 'NEW_ACT_TAX_YEAR'):
+            return period_regime
+        fy_start = int(financial_year.split('-')[0]) if financial_year and '-' in financial_year else None
+        if fy_start is not None and fy_start < 2026:
+            return 'OLD_ACT_ASSESSMENT_YEAR'
+        ty_start = int(tax_year.split('-')[0]) if tax_year and '-' in tax_year else 2026
+        return 'NEW_ACT_TAX_YEAR' if ty_start >= 2026 else 'OLD_ACT_ASSESSMENT_YEAR'
+
+    @classmethod
+    def resolve_form_for_period(
+        cls,
+        tax_year: str,
+        requested_form: str = None,
+        *,
+        financial_year: str = '',
+        period_regime: str = None,
+    ) -> Dict[str, str]:
+        resolved_regime = cls.resolve_period_regime(
+            financial_year=financial_year,
+            tax_year=tax_year,
+            period_regime=period_regime,
+        )
         if requested_form in ('ITR', 'TDS_24Q', 'TDS_26Q', 'TDS_27Q', 'TCS_27EQ'):
             return {
                 'form_code': requested_form,
-                'legal_regime': 'ITA_2025' if start_yr >= 2026 else 'ITA_1961',
-                'schema_version': '2026.1-PROVISIONAL' if start_yr >= 2026 else '1961.LEGACY',
+                'period_regime': resolved_regime,
+                'legal_regime': 'ITA_2025' if resolved_regime == 'NEW_ACT_TAX_YEAR' else 'ITA_1961',
+                'schema_version': '2026.1-PROVISIONAL' if resolved_regime == 'NEW_ACT_TAX_YEAR' else '1961.LEGACY',
             }
-        if start_yr >= 2026:
+        if resolved_regime == 'NEW_ACT_TAX_YEAR':
+            if requested_form in ('FORM_3CA_3CD', 'FORM_3CB_3CD'):
+                raise ValidationError(
+                    "Legacy Forms 3CA/3CB/3CD cannot be used for NEW_ACT_TAX_YEAR (2026-27+); Form No. 26 applies."
+                )
             return {
                 'form_code': 'FORM_26',
+                'period_regime': 'NEW_ACT_TAX_YEAR',
                 'legal_regime': 'ITA_2025',
                 'schema_version': '2026.1-PROVISIONAL',
             }
+        if requested_form == 'FORM_26':
+            raise ValidationError(
+                "Form No. 26 cannot be used for OLD_ACT_ASSESSMENT_YEAR (e.g. FY 2025-26 / AY 2026-27); Legacy Forms 3CA/3CB/3CD apply."
+            )
         return {
-            'form_code': requested_form if requested_form in ('FORM_3CA_3CD', 'FORM_3CB_3CD') else 'FORM_3CD' if False else 'FORM_3CB_3CD',
+            'form_code': requested_form if requested_form in ('FORM_3CA_3CD', 'FORM_3CB_3CD') else 'FORM_3CB_3CD',
+            'period_regime': 'OLD_ACT_ASSESSMENT_YEAR',
             'legal_regime': 'ITA_1961',
             'schema_version': '1961.LEGACY',
         }
@@ -164,11 +215,24 @@ class TaxWorkspaceService:
 
     @staticmethod
     @transaction.atomic
-    def get_or_create_workspace(ctx: CADelegatedContext, *, financial_year: str, tax_year: str, requested_form: str = None) -> TaxWorkspace:
-        version_info = TaxFormVersioningService.resolve_form_for_period(tax_year, requested_form)
+    def get_or_create_workspace(
+        ctx: CADelegatedContext,
+        *,
+        financial_year: str,
+        tax_year: str,
+        requested_form: str = None,
+        period_regime: str = None,
+    ) -> TaxWorkspace:
+        version_info = TaxFormVersioningService.resolve_form_for_period(
+            tax_year,
+            requested_form,
+            financial_year=financial_year,
+            period_regime=period_regime,
+        )
         ws, created = TaxWorkspace.objects.get_or_create(
             engagement=ctx.engagement,
             tax_year=tax_year,
+            period_regime=version_info['period_regime'],
             form_code=version_info['form_code'],
             defaults={
                 'company': ctx.company,

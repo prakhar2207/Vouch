@@ -245,6 +245,7 @@ class CATaxWorkspaceListCreateAPIView(APIView):
                     'company_name': w.company.name,
                     'financial_year': w.financial_year,
                     'tax_year': w.tax_year,
+                    'period_regime': w.period_regime,
                     'legal_regime': w.legal_regime,
                     'form_code': w.form_code,
                     'schema_version': w.schema_version,
@@ -265,16 +266,21 @@ class CATaxWorkspaceListCreateAPIView(APIView):
         except PermissionDenied as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
-        ws = TaxWorkspaceService.get_or_create_workspace(
-            ctx,
-            financial_year=request.data.get('financial_year', '2026-27'),
-            tax_year=request.data.get('tax_year', '2026-27'),
-            requested_form=request.data.get('form_code'),
-        )
+        try:
+            ws = TaxWorkspaceService.get_or_create_workspace(
+                ctx,
+                financial_year=request.data.get('financial_year', '2026-27'),
+                tax_year=request.data.get('tax_year', '2026-27'),
+                requested_form=request.data.get('form_code'),
+                period_regime=request.data.get('period_regime'),
+            )
+        except ValidationError as exc:
+            return Response({'detail': exc.messages}, status=status.HTTP_400_BAD_REQUEST)
         return Response(
             {
                 'id': str(ws.id),
                 'form_code': ws.form_code,
+                'period_regime': ws.period_regime,
                 'legal_regime': ws.legal_regime,
                 'schema_version': ws.schema_version,
                 'status': ws.status,
