@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import api from "@/utils/api";
-import { API_BASE_URL } from "@/utils/api";
+import { useOptionalCompany } from "@/context/CompanyContext";
 import {
   getAccessToken,
   isAuthenticated,
@@ -30,6 +30,7 @@ export interface RolePermissions {
 }
 
 export function useRole(): RolePermissions {
+  const companyCtx = useOptionalCompany();
   const [user, setUserState] = useState<AuthUser | null>(() => getUser());
   const [loading, setLoading] = useState(true);
 
@@ -63,7 +64,12 @@ export function useRole(): RolePermissions {
     refreshUser();
   }, [refreshUser]);
 
-  const rawRole = (user?.role || "VIEWER").toUpperCase();
+  const companyRole = companyCtx?.activeCompany?.role;
+  const rawRole = (
+    (typeof companyRole === "string" && companyRole.trim()) ||
+    user?.role ||
+    "VIEWER"
+  ).toUpperCase();
 
   const isOwner = rawRole === "OWNER";
   const isAdmin = rawRole === "ADMIN";

@@ -86,6 +86,9 @@ export function CALayout({ children, selectedPracticeId, onPracticeChange, activ
   const navItems = [
     { href: '/ca', label: 'Practice Overview', icon: LayoutDashboard, requiresVerified: true },
     { href: '/ca/clients', label: 'My Clients', icon: Briefcase, requiresVerified: true },
+    { href: '/ca/compliance', label: 'Compliance Calendar', icon: CalendarClock, requiresVerified: true },
+    { href: '/ca/tax', label: 'Tax & Form 26', icon: FileSpreadsheet, requiresVerified: true },
+    { href: '/ca/work', label: 'Work Queue & Docs', icon: CheckCircle2, requiresVerified: true },
     { href: '/ca/profile', label: 'CA Identity & Profile', icon: UserCheck, requiresVerified: false },
     { href: '/ca/practice', label: 'Practice Details', icon: Building2, requiresVerified: true },
     { href: '/ca/members', label: 'Team & Members', icon: Users, requiresVerified: true },
@@ -99,10 +102,7 @@ export function CALayout({ children, selectedPracticeId, onPracticeChange, activ
     { href: '/ca/settings', label: 'Workspace Preferences', icon: SlidersHorizontal, requiresVerified: true },
   ];
 
-  const futureModules = [
-    { label: 'Compliance Calendar', phase: 'Phase 3', icon: CalendarClock },
-    { label: 'Form 26 / 3CD Tax Workspace', phase: 'Phase 4', icon: FileSpreadsheet },
-  ];
+  const futureModules: { label: string; phase: string; icon: any }[] = [];
 
   const statusClass =
     (context?.verification_status && STATUS_BADGE[context.verification_status]) ||

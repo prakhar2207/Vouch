@@ -361,3 +361,24 @@ from apps.ca_practice.engagement_models import (  # noqa: E402, F401
     CAEngagementMemberAssignment,
     CAEngagementScope,
 )
+from apps.ca_practice.compliance_models import (  # noqa: E402, F401
+    BreakGlassAccessRecord,
+    ComplianceDeadlineExtension,
+    ComplianceObligation,
+    ComplianceRule,
+    ComplianceRuleVersion,
+)
+from apps.ca_practice.tax_models import (  # noqa: E402, F401
+    FilingSubmissionRecord,
+    TaxAdjustment,
+    TaxApproval,
+    TaxWorkspace,
+    TaxWorkpaper,
+    TaxpayerActionRecord,
+)
+from apps.ca_practice.workflow_models import (  # noqa: E402, F401
+    CAClientDocumentRequest,
+    CAClientGroup,
+    CAReminderPreference,
+    CAWorkItem,
+)

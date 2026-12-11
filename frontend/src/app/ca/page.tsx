@@ -24,6 +24,7 @@ export default function CAOverviewPage() {
   const [practices, setPractices] = useState<CAPractice[]>([]);
   const [selectedPracticeId, setSelectedPracticeId] = useState<string>('');
   const [logs, setLogs] = useState<CAActivityLog[]>([]);
+  const [summary, setSummary] = useState<any>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -42,8 +43,14 @@ export default function CAOverviewPage() {
         setPractices(practiceList);
         const firstId = practiceList[0]?.id || '';
         setSelectedPracticeId(firstId);
-        const activity = await caApi.listActivityLogs(firstId || undefined);
-        if (active) setLogs(activity);
+        const [activity, dashSummary] = await Promise.all([
+          caApi.listActivityLogs(firstId || undefined),
+          caApi.getDashboardSummary().catch(() => null),
+        ]);
+        if (active) {
+          setLogs(activity);
+          setSummary(dashSummary);
+        }
       } catch (err: any) {
         if (active) {
           if (err?.response?.status === 401) {
@@ -98,6 +105,33 @@ export default function CAOverviewPage() {
               Create New Practice
             </Link>
           </div>
+
+          {/* Real Consolidated Portfolio Aggregates */}
+          {summary && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <Link href="/ca/clients" className="p-4 rounded-2xl border border-border/60 bg-card hover:border-primary/40">
+                <div className="text-[11px] text-muted-foreground">Active Clients</div>
+                <div className="text-2xl font-bold mt-1">{summary.active_clients_count}</div>
+              </Link>
+              <Link href="/ca/compliance" className="p-4 rounded-2xl border border-border/60 bg-card hover:border-primary/40">
+                <div className="text-[11px] text-muted-foreground">Pending / Overdue Compliance</div>
+                <div className="text-2xl font-bold mt-1">
+                  {summary.pending_compliance_count}{' '}
+                  <span className="text-xs font-mono text-rose-600">({summary.overdue_compliance_count} overdue)</span>
+                </div>
+              </Link>
+              <Link href="/ca/work" className="p-4 rounded-2xl border border-border/60 bg-card hover:border-primary/40">
+                <div className="text-[11px] text-muted-foreground">Documents Awaited</div>
+                <div className="text-2xl font-bold mt-1">{summary.documents_awaited_count}</div>
+              </Link>
+              <Link href="/ca/tax" className="p-4 rounded-2xl border border-border/60 bg-card hover:border-primary/40">
+                <div className="text-[11px] text-muted-foreground">Tax Workspaces (In Prep / Taxpayer)</div>
+                <div className="text-2xl font-bold mt-1">
+                  {summary.tax_under_preparation_count} / {summary.awaiting_taxpayer_action_count}
+                </div>
+              </Link>
+            </div>
+          )}
 
           {/* Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

@@ -40,7 +40,11 @@ interface CompanyContextType {
   refreshCompanies: () => Promise<Company | null>;
 }
 
-const CompanyContext = createContext<CompanyContextType | null>(null);
+export const CompanyContext = createContext<CompanyContextType | null>(null);
+
+export function useOptionalCompany(): CompanyContextType | null {
+  return useContext(CompanyContext);
+}
 
 const STORAGE_KEY = "vouch_active_company_id";
 const CACHED_COMPANIES_KEY = "vouch_cached_companies_list";

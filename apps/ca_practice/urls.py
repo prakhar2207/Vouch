@@ -43,6 +43,27 @@ from apps.ca_practice.delegated_views import (
     CAClientVoucherDetailAPIView,
     CAClientVouchersAPIView,
 )
+from apps.ca_practice.phase3_6_views import (
+    CAClientGroupListCreateAPIView,
+    CAComplianceExtendAPIView,
+    CAComplianceObligationDetailAPIView,
+    CAComplianceObligationsAPIView,
+    CAComplianceRulesAPIView,
+    CADashboardSummaryAPIView,
+    CADocumentRequestListCreateAPIView,
+    CADocumentRequestReviewAPIView,
+    CAReminderPreferenceAPIView,
+    CATaxAdjustmentCreateAPIView,
+    CATaxAuditApplicabilityAPIView,
+    CATaxFinalizeAPIView,
+    CATaxWorkspaceDetailAPIView,
+    CATaxWorkspaceListCreateAPIView,
+    CAWorkItemListCreateAPIView,
+    OwnerDocumentRequestListAPIView,
+    OwnerDocumentRequestUploadAPIView,
+    OwnerTaxWorkspaceListAPIView,
+    OwnerTaxpayerActionAPIView,
+)
 
 urlpatterns = [
     path('context/', CAWorkspaceContextAPIView.as_view(), name='ca_context'),
@@ -86,4 +107,25 @@ urlpatterns = [
     path('clients/<uuid:engagement_id>/gst/', CAClientGSTAPIView.as_view(), name='ca_client_gst'),
     path('clients/<uuid:engagement_id>/documents/', CAClientDocumentsAPIView.as_view(), name='ca_client_documents'),
     path('clients/<uuid:engagement_id>/documents/<uuid:voucher_id>/download/', CAClientDocumentDownloadAPIView.as_view(), name='ca_client_document_download'),
+
+    # Phase 3-6: Dashboard, Compliance Engine, Restricted Tax Workspace & Practice Workflows
+    path('dashboard/', CADashboardSummaryAPIView.as_view(), name='ca_dashboard_summary'),
+    path('compliance/rules/', CAComplianceRulesAPIView.as_view(), name='ca_compliance_rules'),
+    path('compliance/obligations/', CAComplianceObligationsAPIView.as_view(), name='ca_compliance_obligations'),
+    path('compliance/obligations/<uuid:obligation_id>/', CAComplianceObligationDetailAPIView.as_view(), name='ca_compliance_obligation_detail'),
+    path('compliance/obligations/<uuid:obligation_id>/extend/', CAComplianceExtendAPIView.as_view(), name='ca_compliance_obligation_extend'),
+    path('compliance/tax-audit-applicability/<uuid:engagement_id>/', CATaxAuditApplicabilityAPIView.as_view(), name='ca_tax_audit_applicability'),
+    path('tax/workspaces/', CATaxWorkspaceListCreateAPIView.as_view(), name='ca_tax_workspaces'),
+    path('tax/workspaces/<uuid:workspace_id>/', CATaxWorkspaceDetailAPIView.as_view(), name='ca_tax_workspace_detail'),
+    path('tax/workspaces/<uuid:workspace_id>/adjustments/', CATaxAdjustmentCreateAPIView.as_view(), name='ca_tax_adjustment_create'),
+    path('tax/workspaces/<uuid:workspace_id>/finalize/', CATaxFinalizeAPIView.as_view(), name='ca_tax_finalize'),
+    path('owner/tax-workspaces/', OwnerTaxWorkspaceListAPIView.as_view(), name='owner_tax_workspaces'),
+    path('owner/tax-workspaces/<uuid:workspace_id>/action/', OwnerTaxpayerActionAPIView.as_view(), name='owner_taxpayer_action'),
+    path('work-items/', CAWorkItemListCreateAPIView.as_view(), name='ca_work_items'),
+    path('document-requests/', CADocumentRequestListCreateAPIView.as_view(), name='ca_document_requests'),
+    path('document-requests/<uuid:request_id>/review/', CADocumentRequestReviewAPIView.as_view(), name='ca_document_request_review'),
+    path('owner/document-requests/', OwnerDocumentRequestListAPIView.as_view(), name='owner_document_requests'),
+    path('owner/document-requests/<uuid:request_id>/upload/', OwnerDocumentRequestUploadAPIView.as_view(), name='owner_document_request_upload'),
+    path('client-groups/', CAClientGroupListCreateAPIView.as_view(), name='ca_client_groups'),
+    path('reminder-preferences/', CAReminderPreferenceAPIView.as_view(), name='ca_reminder_preferences'),
 ]

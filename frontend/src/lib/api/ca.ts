@@ -299,4 +299,58 @@ export const caApi = {
     api.get<any>(`/api/v1/ca/clients/${engagementId}/gst/`).then((r) => r.data),
   getClientDocuments: (engagementId: string) =>
     api.get<any>(`/api/v1/ca/clients/${engagementId}/documents/`).then((r) => r.data),
+
+  // Phase 3-6: Dashboard, Compliance, Restricted Tax & Practice Workflows
+  getDashboardSummary: () => api.get<any>('/api/v1/ca/dashboard/').then((r) => r.data),
+  listComplianceRules: () => api.get<any[]>('/api/v1/ca/compliance/rules/').then((r) => r.data),
+  listComplianceObligations: (engagementId?: string) =>
+    api
+      .get<any[]>('/api/v1/ca/compliance/obligations/', {
+        params: engagementId ? { engagement_id: engagementId } : undefined,
+      })
+      .then((r) => r.data),
+  generateComplianceObligations: (payload: Record<string, unknown>) =>
+    api.post<any>('/api/v1/ca/compliance/obligations/', payload).then((r) => r.data),
+  updateComplianceObligation: (obligationId: string, payload: Record<string, unknown>) =>
+    api.patch<any>(`/api/v1/ca/compliance/obligations/${obligationId}/`, payload).then((r) => r.data),
+  extendComplianceObligation: (obligationId: string, payload: Record<string, unknown>) =>
+    api.post<any>(`/api/v1/ca/compliance/obligations/${obligationId}/extend/`, payload).then((r) => r.data),
+  evaluateTaxAuditApplicability: (engagementId: string, financialYear = '2026-27') =>
+    api
+      .get<any>(`/api/v1/ca/compliance/tax-audit-applicability/${engagementId}/`, {
+        params: { financial_year: financialYear },
+      })
+      .then((r) => r.data),
+
+  listTaxWorkspaces: () => api.get<any[]>('/api/v1/ca/tax/workspaces/').then((r) => r.data),
+  createTaxWorkspace: (payload: Record<string, unknown>) =>
+    api.post<any>('/api/v1/ca/tax/workspaces/', payload).then((r) => r.data),
+  getTaxWorkspace: (workspaceId: string) => api.get<any>(`/api/v1/ca/tax/workspaces/${workspaceId}/`).then((r) => r.data),
+  saveTaxWorkpaper: (workspaceId: string, payload: Record<string, unknown>) =>
+    api.patch<any>(`/api/v1/ca/tax/workspaces/${workspaceId}/`, payload).then((r) => r.data),
+  addTaxAdjustment: (workspaceId: string, payload: Record<string, unknown>) =>
+    api.post<any>(`/api/v1/ca/tax/workspaces/${workspaceId}/adjustments/`, payload).then((r) => r.data),
+  finalizeTaxWorkspace: (workspaceId: string, payload: { udin?: string; notes?: string }) =>
+    api.post<any>(`/api/v1/ca/tax/workspaces/${workspaceId}/finalize/`, payload).then((r) => r.data),
+
+  ownerListTaxWorkspaces: () => api.get<any[]>('/api/v1/ca/owner/tax-workspaces/').then((r) => r.data),
+  ownerTaxpayerAction: (workspaceId: string, payload: { decision: 'ACCEPTED' | 'REJECTED'; comment?: string }) =>
+    api.post<any>(`/api/v1/ca/owner/tax-workspaces/${workspaceId}/action/`, payload).then((r) => r.data),
+
+  listWorkItems: () => api.get<any[]>('/api/v1/ca/work-items/').then((r) => r.data),
+  createWorkItem: (payload: Record<string, unknown>) => api.post<any>('/api/v1/ca/work-items/', payload).then((r) => r.data),
+  listDocumentRequests: () => api.get<any[]>('/api/v1/ca/document-requests/').then((r) => r.data),
+  createDocumentRequest: (payload: Record<string, unknown>) =>
+    api.post<any>('/api/v1/ca/document-requests/', payload).then((r) => r.data),
+  reviewDocumentRequest: (requestId: string, payload: { decision: string; note?: string }) =>
+    api.post<any>(`/api/v1/ca/document-requests/${requestId}/review/`, payload).then((r) => r.data),
+  ownerListDocumentRequests: () => api.get<any[]>('/api/v1/ca/owner/document-requests/').then((r) => r.data),
+  ownerUploadDocumentRequest: (requestId: string, formData: FormData) =>
+    api.post<any>(`/api/v1/ca/owner/document-requests/${requestId}/upload/`, formData).then((r) => r.data),
+  listClientGroups: () => api.get<any[]>('/api/v1/ca/client-groups/').then((r) => r.data),
+  createClientGroup: (payload: Record<string, unknown>) =>
+    api.post<any>('/api/v1/ca/client-groups/', payload).then((r) => r.data),
+  getReminderPreferences: () => api.get<any>('/api/v1/ca/reminder-preferences/').then((r) => r.data),
+  updateReminderPreferences: (payload: Record<string, unknown>) =>
+    api.patch<any>('/api/v1/ca/reminder-preferences/', payload).then((r) => r.data),
 };
