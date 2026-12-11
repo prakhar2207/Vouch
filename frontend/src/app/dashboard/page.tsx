@@ -857,7 +857,7 @@ export default function Dashboard() {
         {/* ========================================================= */}
         {/* UPFRONT FREE TRIAL & UPGRADE BANNER                       */}
         {/* ========================================================= */}
-        {!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access && (
+        {!billingLoading && !billingEntitlements?.has_paid_access && (
           <div className="rounded-2xl border border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2 flex-wrap">

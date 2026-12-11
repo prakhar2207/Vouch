@@ -22,7 +22,7 @@ export function useBillingEntitlements() {
   const { activeCompany } = useCompany();
   const [loading, setLoading] = useState(true);
   const [entitlements, setEntitlements] = useState<BillingEntitlements | null>(null);
-  const [trialEligible, setTrialEligible] = useState<boolean>(false);
+  const [trialEligible, setTrialEligible] = useState<boolean>(true);
 
   useEffect(() => {
     let active = true;
