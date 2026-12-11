@@ -227,6 +227,17 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
   const [currentSubPlanId, setCurrentSubPlanId] = useState<string | null>(null);
   const [activeSubMeta, setActiveSubMeta] = useState<ActiveSubMeta | null>(null);
   const [trialEligible, setTrialEligible] = useState<boolean>(true);
+  const [isTrialMode, setIsTrialMode] = useState<boolean>(false);
+  const [trialConfirmPlan, setTrialConfirmPlan] = useState<Plan | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("trial") === "1") {
+        setIsTrialMode(true);
+      }
+    }
+  }, []);
 
   const isAuthed = useSyncExternalStore(
     (onStoreChange) => {
@@ -364,7 +375,7 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
         subscriptionId,
         name: "SriLekh Accounting",
         description: startTrial
-          ? `${plan.name} — ${plan.trial_days ?? 7}-Day Free Trial (Autopay Mandate)`
+          ? `${plan.name} — ${plan.trial_days ?? 7}-Day Free Trial (Confirm Payment Method; Debited After Trial Ends)`
           : `${plan.name} (${plan.billing_interval.replace("_", " ")}) Subscription (+ 18% GST)`,
         prefill: {
           name: targetCompany.name,
@@ -466,6 +477,32 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
           </div>
         ) : null}
 
+        {/* Dedicated Free Trial Banner when opened via Free Trial CTA */}
+        {isTrialMode && trialEligible && (
+          <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-3 max-w-3xl mx-auto">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+                  ₹0 Plan Fee Today
+                </span>
+                <span className="text-xs font-bold text-foreground">
+                  7-Day Free Trial (UPI AutoPay or Card Autopay)
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                This step is only to confirm your payment method (UPI AutoPay or Card Autopay). Your 7-day free trial starts immediately, and money will be debited only after the free trial ends. Cancel anytime before Day 7.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsTrialMode(false)}
+              className="text-xs font-semibold text-primary hover:underline shrink-0 cursor-pointer"
+            >
+              View Direct Paid Plans →
+            </button>
+          </div>
+        )}
+
         {/* Billing Interval Selector */}
         <div className="flex flex-col items-center gap-2 pt-2">
           <div className="inline-flex items-center p-1 rounded-xl bg-muted border border-border">
@@ -548,15 +585,33 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
 
                 {/* Price Display */}
                 <div className="mt-6 border-t border-border pt-4">
-                  <div className="flex items-baseline gap-1">
-                    <span className="text-3xl font-extrabold text-foreground">
-                      ₹{Math.round(parseFloat(plan.base_amount_rupees)).toLocaleString("en-IN")}
-                    </span>
-                    <span className="text-xs text-muted-foreground">{periodSuffix}</span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    + 18% GST (₹{plan.tax_amount_rupees}) = <strong>₹{plan.total_amount_rupees}</strong> total
-                  </p>
+                  {isTrialMode && trialEligible && (plan.trial_days ?? 7) > 0 && !isCurrent ? (
+                    <>
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-3xl font-extrabold text-emerald-600 dark:text-emerald-400">
+                          ₹0
+                        </span>
+                        <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          for {plan.trial_days ?? 7} days
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">
+                        Then ₹{Math.round(parseFloat(plan.base_amount_rupees)).toLocaleString("en-IN")} {periodSuffix} + 18% GST (<strong>₹{plan.total_amount_rupees}</strong>) via Autopay
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-3xl font-extrabold text-foreground">
+                          ₹{Math.round(parseFloat(plan.base_amount_rupees)).toLocaleString("en-IN")}
+                        </span>
+                        <span className="text-xs text-muted-foreground">{periodSuffix}</span>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">
+                        + 18% GST (₹{plan.tax_amount_rupees}) = <strong>₹{plan.total_amount_rupees}</strong> total
+                      </p>
+                    </>
+                  )}
                 </div>
 
                 {/* Key Quota Highlights */}
@@ -646,11 +701,11 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
                 ) : (plan.trial_days ?? 7) > 0 && trialEligible ? (
                   <div className="space-y-2">
                     <button
-                      onClick={() => handleSelectPlan(plan, { startTrial: true })}
+                      onClick={() => setTrialConfirmPlan(plan)}
                       disabled={isProcessing}
                       className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer ${
-                        isPopular
-                          ? "bg-[#162C5B] hover:bg-[#0F1E3D] dark:bg-[#E28123] dark:hover:bg-[#c86815] text-white"
+                        isPopular || isTrialMode
+                          ? "bg-emerald-600 hover:bg-emerald-700 text-white"
                           : "bg-slate-900 hover:bg-slate-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white"
                       }`}
                     >
@@ -666,22 +721,24 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
                         </>
                       )}
                     </button>
-                    <button
-                      onClick={() => handleSelectPlan(plan, { startTrial: false })}
-                      disabled={isProcessing}
-                      className="w-full py-2 px-3 rounded-xl text-[11px] font-semibold border border-border hover:bg-muted text-foreground transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      {isProcessing && processingMode === "direct" ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Initializing Checkout...</span>
-                        </>
-                      ) : (
-                        <span>{isAuthed ? "Or Subscribe & Pay Now" : "Or Subscribe Directly"}</span>
-                      )}
-                    </button>
+                    {!isTrialMode && (
+                      <button
+                        onClick={() => handleSelectPlan(plan, { startTrial: false })}
+                        disabled={isProcessing}
+                        className="w-full py-2 px-3 rounded-xl text-[11px] font-semibold border border-border hover:bg-muted text-foreground transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        {isProcessing && processingMode === "direct" ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Initializing Checkout...</span>
+                          </>
+                        ) : (
+                          <span>{isAuthed ? "Or Subscribe & Pay Now" : "Or Subscribe Directly"}</span>
+                        )}
+                      </button>
+                    )}
                     <p className="text-[10px] text-center text-muted-foreground leading-snug">
-                      Free trial activates right after Autopay setup. Cancel anytime before day {plan.trial_days ?? 7}.
+                      Only confirms your UPI / Card payment method. Money will be debited after the {plan.trial_days ?? 7}-day free trial ends.
                     </p>
                   </div>
                 ) : (
@@ -749,6 +806,79 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
               <p className="text-xs text-muted-foreground mt-0.5">
                 Zero paywalls on sales invoicing, ledger books, inventory, and GST reports.
               </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated Free Trial Autopay Mandate Confirmation Modal */}
+      {trialConfirmPlan && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                  <ShieldCheck className="w-3 h-3" />
+                  <span>{trialConfirmPlan.trial_days ?? 7}-Day Free Trial</span>
+                </span>
+                <h3 className="text-lg font-bold text-foreground">
+                  Confirm Your Payment Method for Free Trial
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTrialConfirmPlan(null)}
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-muted/50 border border-border p-4 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Selected Plan</span>
+                <span className="font-bold text-foreground">
+                  {trialConfirmPlan.name} ({trialConfirmPlan.billing_interval})
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Plan Charge Today</span>
+                <span className="font-extrabold text-emerald-600 dark:text-emerald-400">₹0</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Billing After {trialConfirmPlan.trial_days ?? 7} Days</span>
+                <span className="font-semibold text-foreground">
+                  ₹{trialConfirmPlan.total_amount_rupees} (incl. 18% GST)
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              This payment step is <strong>only to confirm your payment method</strong> (<strong>UPI AutoPay</strong> or <strong>Card Autopay</strong>). The plan amount of <strong>₹{trialConfirmPlan.total_amount_rupees}</strong> will be debited <strong>only after your {trialConfirmPlan.trial_days ?? 7}-day free trial ends</strong>. Cancel anytime in Billing Settings before Day {trialConfirmPlan.trial_days ?? 7} to avoid being charged.
+            </p>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = trialConfirmPlan;
+                  setTrialConfirmPlan(null);
+                  void handleSelectPlan(chosen, { startTrial: true });
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Confirm Payment Method &amp; Start Trial</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrialConfirmPlan(null)}
+                className="py-2.5 px-4 rounded-xl text-xs font-semibold border border-border hover:bg-muted text-foreground cursor-pointer"
+              >
+                Cancel
+              </button>
             </div>
           </div>
         </div>

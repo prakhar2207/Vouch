@@ -6,7 +6,6 @@ import { useRouter } from "next/navigation";
 import api, { API_BASE_URL } from "@/utils/api";
 import { getAccessToken, isAuthenticated, getUser } from "@/utils/auth";
 import DashboardLayout from "@/components/DashboardLayout";
-import DashboardGSTCard from "@/components/gst/DashboardGSTCard";
 import { useShortcuts } from "@/context/ShortcutContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useBillingEntitlements } from "@/hooks/useBillingEntitlements";
@@ -19,7 +18,6 @@ import {
 } from "@/lib/analytics/analytics-engine";
 import { pullIncrementalChanges, executeClientOutboxSync } from "@/lib/sync/sync-worker";
 import { offlineDb } from "@/lib/db/offlineDb";
-import { getCompanyFeatureEntitlements } from "@/lib/billing/entitlements";
 import {
   Plus,
   Sparkles,
@@ -384,24 +382,21 @@ export default function Dashboard() {
               setSyncMessage("Updating local books...");
             }
             
-            // Also refresh canonical forecast from server if online and entitled in the background
-            getCompanyFeatureEntitlements(validCid).then((features) => {
-              if (!isMounted || features.bi_sales_forecast !== true) return;
-              api.get(`/api/v1/analytics/forecast/${validCid}/?days=30&company_id=${validCid}`, {
-                headers: { "X-Company-ID": validCid },
-                timeout: 10000,
-              }).then((fRes) => {
-                if (isMounted && fRes.data?.success && fRes.data.data) {
-                  const cloudForecast = { ...fRes.data.data, is_cloud_authoritative: true };
-                  setForecast(cloudForecast);
-                  if (typeof localStorage !== "undefined") {
-                    try {
-                      localStorage.setItem(`vouch_authoritative_forecast_${validCid}_30`, JSON.stringify(cloudForecast));
-                    } catch (e) {}
-                  }
+            // Also refresh canonical forecast from server if online in the background
+            api.get(`/api/v1/analytics/forecast/${validCid}/?days=30&company_id=${validCid}`, {
+              headers: { "X-Company-ID": validCid },
+              timeout: 10000,
+            }).then((fRes) => {
+              if (isMounted && fRes.data?.success && fRes.data.data) {
+                const cloudForecast = { ...fRes.data.data, is_cloud_authoritative: true };
+                setForecast(cloudForecast);
+                if (typeof localStorage !== "undefined") {
+                  try {
+                    localStorage.setItem(`vouch_authoritative_forecast_${validCid}_30`, JSON.stringify(cloudForecast));
+                  } catch (e) {}
                 }
-              }).catch(() => {});
-            });
+              }
+            }).catch(() => {});
 
             pullIncrementalChanges(validCid, (msg) => {
               if (isMounted) setSyncMessage(msg);
@@ -882,7 +877,7 @@ export default function Dashboard() {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <Link
-                href="/pricing"
+                href={trialEligible ? "/pricing?trial=1" : "/pricing"}
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm transition-all whitespace-nowrap"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -1565,12 +1560,6 @@ export default function Dashboard() {
                 </div>
               </div>
             </div>
-
-            {/* GST Overview & Quick Return Access */}
-            <DashboardGSTCard
-              companyId={activeCompany?.id}
-              fallbackGstin={activeCompany?.gstin}
-            />
 
             {/* Operational Alerts / Priority Queue */}
             <div className="bg-card border border-border/60 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col justify-between">

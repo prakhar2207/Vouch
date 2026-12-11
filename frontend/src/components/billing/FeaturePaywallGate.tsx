@@ -53,7 +53,7 @@ export default function FeaturePaywallGate({
 
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
           <Link
-            href="/pricing"
+            href={trialEligible ? "/pricing?trial=1" : "/pricing"}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm transition-all w-full sm:w-auto"
           >
             <ShieldCheck className="w-4 h-4" />

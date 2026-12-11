@@ -812,7 +812,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             {/* Upfront Free Trial / Upgrade CTA */}
             {!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access && (
               <Link
-                href="/pricing"
+                href={trialEligible ? "/pricing?trial=1" : "/pricing"}
                 className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm shadow-amber-500/20 transition-all shrink-0 whitespace-nowrap"
                 title={trialEligible ? "Start 7-Day Free Trial with UPI AutoPay or Card Autopay" : "Upgrade to unlock GST, AI OCR & Bank Reconciliation"}
               >
@@ -1106,7 +1106,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     </Link>
                   )}
                   <Link
-                    href={!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access ? "/pricing" : "/settings/billing"}
+                    href={!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access ? (trialEligible ? "/pricing?trial=1" : "/pricing") : "/settings/billing"}
                     onClick={() => setIsUserMenuOpen(false)}
                     className="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-foreground hover:bg-muted/70 transition-colors"
                   >
@@ -1217,7 +1217,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             {/* Mobile Upfront Free Trial / Upgrade CTA */}
             {!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access && (
               <Link
-                href="/pricing"
+                href={trialEligible ? "/pricing?trial=1" : "/pricing"}
                 onClick={() => setIsMobileNavOpen(false)}
                 className="flex items-center justify-center gap-2 w-full px-3 py-2.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm transition-all"
               >
