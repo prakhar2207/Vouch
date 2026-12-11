@@ -218,8 +218,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const isReportsActive =
     pathname.startsWith("/reports") ||
     pathname.startsWith("/analytics");
-  const isGstActive = pathname.startsWith("/gst");
   const isMoreActive =
+    pathname.startsWith("/gst") ||
     pathname.startsWith("/banking") ||
     pathname.startsWith("/ledgers") ||
     pathname.startsWith("/health") ||
@@ -547,19 +547,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 )}
               </div>
 
-              {/* 6B. GST WORKSPACE (TOP-LEVEL) */}
-              <Link
-                href="/gst"
-                className={`px-2.5 py-1.5 rounded-lg text-xs 2xl:text-[13px] font-medium transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                  isGstActive
-                    ? "bg-primary/10 text-primary font-semibold border border-primary/20 shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>GST</span>
-              </Link>
-
               {/* 7. MORE DROPDOWN */}
               <div ref={moreRef} className="relative shrink-0">
                 <button
@@ -594,13 +581,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       GST & Statutory
                     </div>
                     <Link
-                      href="/gst"
+                      href="/gst/returns"
                       onClick={() => setIsMoreOpen(false)}
                       className="flex items-center justify-between px-3 py-2 rounded-lg text-xs hover:bg-muted/70 transition-colors"
                     >
                       <div>
-                        <div className="font-semibold text-foreground">GST Workspace</div>
-                        <div className="text-[11px] text-muted-foreground">GSTR-1, GSTR-3B, ITC &amp; e-Invoice</div>
+                        <div className="font-semibold text-foreground">GST Filing Center</div>
+                        <div className="text-[11px] text-muted-foreground">GSTR-1 & 3B summary tables</div>
                       </div>
                     </Link>
                     <Link
@@ -813,7 +800,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             {!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access && (
               <Link
                 href="/pricing"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm shadow-amber-500/20 transition-all shrink-0 whitespace-nowrap"
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm shadow-amber-500/20 transition-all shrink-0 whitespace-nowrap"
                 title={trialEligible ? "Start 7-Day Free Trial with UPI AutoPay or Card Autopay" : "Upgrade to unlock GST, AI OCR & Bank Reconciliation"}
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
@@ -1214,6 +1201,28 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               </div>
             </div>
 
+            {/* Mobile Upfront Free Trial / Upgrade CTA */}
+            {!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access && (
+              <Link
+                href="/pricing"
+                onClick={() => setIsMobileNavOpen(false)}
+                className="flex items-center justify-center gap-2 w-full px-3 py-2.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm transition-all"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>{trialEligible ? "Start 7-Day Free Trial" : "Upgrade Plan"}</span>
+              </Link>
+            )}
+            {!billingLoading && billingEntitlements?.in_trial && (
+              <Link
+                href="/settings/billing"
+                onClick={() => setIsMobileNavOpen(false)}
+                className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl font-bold text-xs bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>7-Day Free Trial Active</span>
+              </Link>
+            )}
+
             {/* Mobile Company Selector */}
             {availableCompanies.length > 1 && (
               <div className="py-2 border-b border-border/50">
@@ -1400,20 +1409,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   GST & Compliance
                 </div>
                 <Link
-                  href="/gst"
-                  onClick={() => setIsMobileNavOpen(false)}
-                  className={`flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors ${
-                    pathname === "/gst" || pathname.startsWith("/gst/returns")
-                      ? "bg-primary/10 font-semibold text-primary"
-                      : "text-muted-foreground hover:bg-muted/60"
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>GST Workspace</span>
-                  </span>
-                </Link>
-                <Link
                   href="/gst/itc-shield"
                   onClick={() => setIsMobileNavOpen(false)}
                   className={`flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors ${
@@ -1427,6 +1422,17 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     <span>Vendor ITC Risk Shield</span>
                   </span>
                   <span className="text-[9px] bg-rose-500/20 text-rose-400 px-1 py-0.2 rounded font-bold">New</span>
+                </Link>
+                <Link
+                  href="/gst/returns"
+                  onClick={() => setIsMobileNavOpen(false)}
+                  className={`flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors ${
+                    pathname.startsWith("/gst/returns")
+                      ? "bg-muted font-semibold text-foreground"
+                      : "text-muted-foreground hover:bg-muted/60"
+                  }`}
+                >
+                  <span>GST Returns Center</span>
                 </Link>
               </div>
 
