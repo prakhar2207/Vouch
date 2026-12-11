@@ -15,7 +15,13 @@ from reportlab.platypus import (
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 
-from apps.documents.renderers.base import FONTS_LOADED, NumberedCanvas
+from apps.documents.renderers.base import (
+    FONTS_LOADED,
+    NumberedCanvas,
+    format_indian_number,
+    format_indian_date,
+    format_gstin_city_line,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,10 +89,10 @@ class ReportPDFRenderer:
 
         elements = []
         elements.append(Paragraph(f"<b>{company.get('name', 'SriLekh ERP')}</b>", s_comp))
-        elements.append(Paragraph(f"GSTIN: {company.get('gstin', 'N/A')} | {company.get('city', '')}", s_sub))
+        elements.append(Paragraph(format_gstin_city_line(company), s_sub))
         elements.append(Spacer(1, 6))
         elements.append(Paragraph("<b><u>TRIAL BALANCE</u></b>", s_title))
-        elements.append(Paragraph(f"As of: <b>{doc_meta.get('as_of_date', '')}</b>", s_sub))
+        elements.append(Paragraph(f"As of: <b>{format_indian_date(doc_meta.get('as_of_date', ''))}</b>", s_sub))
         elements.append(Spacer(1, 10))
 
         col_w = [width * 0.45, width * 0.25, width * 0.15, width * 0.15]
@@ -105,8 +111,8 @@ class ReportPDFRenderer:
             table_rows.append([
                 Paragraph(f"<b>{itm.get('ledger_name', '')}</b>", s_td_l),
                 Paragraph(f"{itm.get('group_name', '')} ({itm.get('nature', '')})", s_td_l),
-                Paragraph(f"{dr:,.2f}" if dr > 0 else "-", s_td_r),
-                Paragraph(f"{cr:,.2f}" if cr > 0 else "-", s_td_r),
+                Paragraph(format_indian_number(dr) if dr > 0 else "-", s_td_r),
+                Paragraph(format_indian_number(cr) if cr > 0 else "-", s_td_r),
             ])
 
         tot_dr = totals.get('total_debit', 0.0)
@@ -114,8 +120,8 @@ class ReportPDFRenderer:
         table_rows.append([
             Paragraph("<b>Total</b>", s_bold_r),
             "",
-            Paragraph(f"<b>{tot_dr:,.2f}</b>", s_bold_r),
-            Paragraph(f"<b>{tot_cr:,.2f}</b>", s_bold_r),
+            Paragraph(f"<b>{format_indian_number(tot_dr)}</b>", s_bold_r),
+            Paragraph(f"<b>{format_indian_number(tot_cr)}</b>", s_bold_r),
         ])
 
         tb_table = Table(table_rows, colWidths=col_w, repeatRows=1)
@@ -173,10 +179,10 @@ class ReportPDFRenderer:
 
         elements = []
         elements.append(Paragraph(f"<b>{company.get('name', 'SriLekh ERP')}</b>", s_comp))
-        elements.append(Paragraph(f"GSTIN: {company.get('gstin', 'N/A')} | {company.get('city', '')}", s_sub))
+        elements.append(Paragraph(format_gstin_city_line(company), s_sub))
         elements.append(Spacer(1, 6))
         elements.append(Paragraph("<b><u>PROFIT &amp; LOSS STATEMENT</u></b>", s_title))
-        period_str = f"From <b>{doc_meta.get('from_date', '')}</b> to <b>{doc_meta.get('to_date', '')}</b>"
+        period_str = f"From <b>{format_indian_date(doc_meta.get('from_date', ''))}</b> to <b>{format_indian_date(doc_meta.get('to_date', ''))}</b>"
         elements.append(Paragraph(period_str, s_sub))
         elements.append(Spacer(1, 10))
 
@@ -193,27 +199,27 @@ class ReportPDFRenderer:
         d_inc_rows = trading.get('direct_income', {}).get('rows', []) if isinstance(trading.get('direct_income'), dict) else rep.get('direct_income', [])
         for itm in d_inc_rows:
             if isinstance(itm, dict):
-                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('amount', itm.get('balance', 0.0))):,.2f}", s_td_r)])
+                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('amount', itm.get('balance', 0.0))), s_td_r)])
 
         closing_stock = trading.get('closing_stock') or rep.get('closing_stock_valuation')
         if closing_stock:
-            rows.append([Paragraph("Closing Stock", s_td_l), Paragraph(f"{float(closing_stock):,.2f}", s_td_r)])
+            rows.append([Paragraph("Closing Stock", s_td_l), Paragraph(format_indian_number(closing_stock), s_td_r)])
 
         # Direct Expenses
         rows.append([Paragraph("<b>Cost of Goods Sold &amp; Direct Expenses</b>", s_sec_hdr), ""])
         opening_stock = trading.get('opening_stock') or rep.get('opening_stock_valuation')
         if opening_stock:
-            rows.append([Paragraph("Opening Stock", s_td_l), Paragraph(f"{float(opening_stock):,.2f}", s_td_r)])
+            rows.append([Paragraph("Opening Stock", s_td_l), Paragraph(format_indian_number(opening_stock), s_td_r)])
 
         d_exp_rows = trading.get('direct_expense', {}).get('rows', []) if isinstance(trading.get('direct_expense'), dict) else rep.get('direct_expenses', [])
         for itm in d_exp_rows:
             if isinstance(itm, dict):
-                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('amount', itm.get('balance', 0.0))):,.2f}", s_td_r)])
+                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('amount', itm.get('balance', 0.0))), s_td_r)])
 
         gp = trading.get('gross_profit') or rep.get('gross_profit', 0.0)
         rows.append([
             Paragraph("<b>Gross Profit / (Loss)</b>", s_bold_r),
-            Paragraph(f"<b>{float(gp):,.2f}</b>", s_bold_r)
+            Paragraph(f"<b>{format_indian_number(gp)}</b>", s_bold_r)
         ])
 
         # Indirect Expenses
@@ -221,7 +227,7 @@ class ReportPDFRenderer:
         ind_exp_rows = pl_sec.get('indirect_expense', {}).get('rows', []) if isinstance(pl_sec.get('indirect_expense'), dict) else rep.get('indirect_expenses', [])
         for itm in ind_exp_rows:
             if isinstance(itm, dict):
-                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('amount', itm.get('balance', 0.0))):,.2f}", s_td_r)])
+                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('amount', itm.get('balance', 0.0))), s_td_r)])
 
         # Indirect Income
         ind_inc_rows = pl_sec.get('indirect_income', {}).get('rows', []) if isinstance(pl_sec.get('indirect_income'), dict) else rep.get('indirect_income', [])
@@ -229,12 +235,12 @@ class ReportPDFRenderer:
             rows.append([Paragraph("<b>Other / Indirect Income</b>", s_sec_hdr), ""])
             for itm in ind_inc_rows:
                 if isinstance(itm, dict):
-                    rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('amount', itm.get('balance', 0.0))):,.2f}", s_td_r)])
+                    rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('amount', itm.get('balance', 0.0))), s_td_r)])
 
         np_val = pl_sec.get('net_profit') or rep.get('net_profit', 0.0)
         rows.append([
             Paragraph("<b>Net Profit / (Loss) for the Period</b>", s_bold_r),
-            Paragraph(f"<b>{float(np_val):,.2f}</b>", s_bold_r)
+            Paragraph(f"<b>{format_indian_number(np_val)}</b>", s_bold_r)
         ])
 
         pl_table = Table(rows, colWidths=col_w, repeatRows=1)
@@ -278,10 +284,10 @@ class ReportPDFRenderer:
 
         elements = []
         elements.append(Paragraph(f"<b>{company.get('name', 'SriLekh ERP')}</b>", s_comp))
-        elements.append(Paragraph(f"GSTIN: {company.get('gstin', 'N/A')} | {company.get('city', '')}", s_sub))
+        elements.append(Paragraph(format_gstin_city_line(company), s_sub))
         elements.append(Spacer(1, 6))
         elements.append(Paragraph("<b><u>BALANCE SHEET</u></b>", s_title))
-        elements.append(Paragraph(f"As of <b>{doc_meta.get('as_of_date', '')}</b>", s_sub))
+        elements.append(Paragraph(f"As of <b>{format_indian_date(doc_meta.get('as_of_date', ''))}</b>", s_sub))
         elements.append(Spacer(1, 10))
 
         col_w = [width * 0.7, width * 0.3]
@@ -294,28 +300,28 @@ class ReportPDFRenderer:
         cap_rows = eq_sec.get('capital_rows', []) if isinstance(eq_sec, dict) else rep.get('capital_account', [])
         for itm in cap_rows:
             if isinstance(itm, dict):
-                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('balance', itm.get('amount', 0.0))):,.2f}", s_td_r)])
+                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('balance', itm.get('amount', 0.0))), s_td_r)])
 
         net_profit = eq_sec.get('net_profit') if isinstance(eq_sec, dict) else rep.get('profit_loss_surplus')
         if net_profit:
-            rows.append([Paragraph("Profit &amp; Loss A/c (Surplus)", s_td_l), Paragraph(f"{float(net_profit):,.2f}", s_td_r)])
+            rows.append([Paragraph("Profit &amp; Loss A/c (Surplus)", s_td_l), Paragraph(format_indian_number(net_profit), s_td_r)])
 
         loans_sec = liab_and_eq.get('loans', {})
         loans_rows = loans_sec.get('rows', []) if isinstance(loans_sec, dict) else []
         for itm in loans_rows:
             if isinstance(itm, dict):
-                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('balance', itm.get('amount', 0.0))):,.2f}", s_td_r)])
+                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('balance', itm.get('amount', 0.0))), s_td_r)])
 
         cur_liab_sec = liab_and_eq.get('current_liabilities', {})
         cur_liab_rows = cur_liab_sec.get('rows', []) if isinstance(cur_liab_sec, dict) else rep.get('liabilities', [])
         for itm in cur_liab_rows:
             if isinstance(itm, dict):
-                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('balance', itm.get('amount', 0.0))):,.2f}", s_td_r)])
+                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('balance', itm.get('amount', 0.0))), s_td_r)])
 
         tot_liab = liab_and_eq.get('total_liabilities') or rep.get('total_liabilities', 0.0)
         rows.append([
             Paragraph("<b>Total Capital &amp; Liabilities</b>", s_bold_r),
-            Paragraph(f"<b>{float(tot_liab):,.2f}</b>", s_bold_r)
+            Paragraph(f"<b>{format_indian_number(tot_liab)}</b>", s_bold_r)
         ])
 
         # Assets
@@ -324,26 +330,26 @@ class ReportPDFRenderer:
         fa_rows = assets_sec.get('fixed_assets', {}).get('rows', []) if isinstance(assets_sec, dict) and isinstance(assets_sec.get('fixed_assets'), dict) else []
         for itm in fa_rows:
             if isinstance(itm, dict):
-                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('balance', itm.get('amount', 0.0))):,.2f}", s_td_r)])
+                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('balance', itm.get('amount', 0.0))), s_td_r)])
 
         ca_rows = assets_sec.get('current_assets', {}).get('rows', []) if isinstance(assets_sec, dict) and isinstance(assets_sec.get('current_assets'), dict) else (assets_sec if isinstance(assets_sec, list) else [])
         for itm in ca_rows:
             if isinstance(itm, dict):
-                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('balance', itm.get('amount', 0.0))):,.2f}", s_td_r)])
+                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('balance', itm.get('amount', 0.0))), s_td_r)])
 
         bc_rows = assets_sec.get('bank_and_cash', {}).get('rows', []) if isinstance(assets_sec, dict) and isinstance(assets_sec.get('bank_and_cash'), dict) else []
         for itm in bc_rows:
             if isinstance(itm, dict):
-                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(f"{float(itm.get('balance', itm.get('amount', 0.0))):,.2f}", s_td_r)])
+                rows.append([Paragraph(itm.get('ledger_name', itm.get('name', '')), s_td_l), Paragraph(format_indian_number(itm.get('balance', itm.get('amount', 0.0))), s_td_r)])
 
         closing_stock = rep.get('closing_stock')
         if closing_stock:
-            rows.append([Paragraph("Closing Stock", s_td_l), Paragraph(f"{float(closing_stock):,.2f}", s_td_r)])
+            rows.append([Paragraph("Closing Stock", s_td_l), Paragraph(format_indian_number(closing_stock), s_td_r)])
 
         tot_assets = assets_sec.get('total_assets') if isinstance(assets_sec, dict) else rep.get('total_assets', 0.0)
         rows.append([
             Paragraph("<b>Total Property &amp; Assets</b>", s_bold_r),
-            Paragraph(f"<b>{float(tot_assets or 0.0):,.2f}</b>", s_bold_r)
+            Paragraph(f"<b>{format_indian_number(tot_assets or 0.0)}</b>", s_bold_r)
         ])
 
         bs_table = Table(rows, colWidths=col_w, repeatRows=1)
