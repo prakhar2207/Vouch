@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Dict, Any, Optional, Tuple
 from django.utils import timezone
 from django.db import transaction
+from django.db.models import Q
 from rest_framework.exceptions import ValidationError, PermissionDenied
 
 from apps.billing.models import (
@@ -141,6 +142,34 @@ class SubscriptionService:
             return locked_plan.razorpay_plan_id
 
     @classmethod
+    def is_company_trial_eligible(cls, company, plan: Optional[SubscriptionPlan] = None) -> bool:
+        """
+        A company is eligible for a free trial if it has never had an active,
+        authenticated, cancelled, or trialed subscription before.
+        Abandoned 'created' checkouts without trial_end_at do not consume eligibility.
+        """
+        if plan is not None and int(plan.trial_days or 0) <= 0:
+            return False
+        prior_used = Subscription.objects.filter(
+            company=company,
+        ).filter(
+            Q(trial_end_at__isnull=False)
+            | Q(status__in=('authenticated', 'active', 'cancelled', 'completed', 'pending', 'past_due', 'paused', 'halted'))
+        ).exists()
+        return not prior_used
+
+    @staticmethod
+    def _activate_trial_if_requested(sub: Subscription, now: datetime) -> None:
+        """Set trial_end_at when Autopay mandate is authenticated for a trial subscription."""
+        if sub.trial_end_at is not None:
+            return
+        meta = sub.metadata if isinstance(sub.metadata, dict) else {}
+        trial_end = sub.start_at
+        if trial_end and trial_end > now and meta.get("trial_requested"):
+            sub.trial_end_at = trial_end
+            sub.next_billing_at = trial_end
+
+    @classmethod
     def create_subscription_checkout(
         cls,
         company,
@@ -148,6 +177,7 @@ class SubscriptionService:
         plan_id: str,
         quantity: int = 1,
         start_at: Optional[datetime] = None,
+        start_trial: bool = False,
         offer_id: Optional[str] = None,
         upfront_amount_paise: Optional[int] = None,
     ) -> Dict[str, Any]:
@@ -164,9 +194,19 @@ class SubscriptionService:
             raise ValidationError(f"Plan '{plan_id}' does not exist or is not active.")
 
         qty = max(1, int(quantity or 1))
+        now = timezone.now()
+
+        trial_days = int(plan.trial_days or 0)
+        if start_trial:
+            if trial_days <= 0:
+                raise ValidationError(f"Free trial is not available for the '{plan.name}' plan.")
+            if not cls.is_company_trial_eligible(company, plan):
+                raise ValidationError("This company has already used its free trial. Please subscribe directly.")
+            if start_at is None:
+                start_at = now + timedelta(days=trial_days)
+
         rzp_plan_id = cls.ensure_razorpay_plan(plan)
 
-        now = timezone.now()
         expire_by_dt = now + timedelta(hours=24)
         start_at_ts = int(start_at.timestamp()) if start_at else None
         expire_by_ts = int(expire_by_dt.timestamp())
@@ -229,6 +269,8 @@ class SubscriptionService:
             metadata={
                 "created_via": "razorpay_subscriptions_api",
                 "razorpay_subscription": rzp_sub,
+                "trial_requested": bool(start_trial),
+                "trial_days": trial_days if start_trial else 0,
             },
         )
 
@@ -239,6 +281,9 @@ class SubscriptionService:
             "currency": plan.currency,
             "key_id": RazorpayService.get_key_id(),
             "short_url": sub.short_url,
+            "start_trial": bool(start_trial),
+            "trial_days": trial_days if start_trial else 0,
+            "trial_end_at": start_at.isoformat() if (start_trial and start_at) else None,
             "plan": {
                 "id": plan.id,
                 "plan_code": plan.plan_code or plan.id,
@@ -668,6 +713,7 @@ class SubscriptionService:
                 sub.status = 'authenticated'
                 sub.next_billing_at = sub.start_at or p_start
                 sub.mandate_status = 'authenticated'
+                cls._activate_trial_if_requested(sub, now)
 
             sub.gateway_status = gateway_st
             sub.current_period_start = p_start
@@ -1317,6 +1363,7 @@ class SubscriptionService:
             if sub.status == 'created':
                 sub.status = 'authenticated'
                 sub.mandate_status = 'authenticated'
+            cls._activate_trial_if_requested(sub, now)
         elif event_type == 'subscription.activated' or (not event_type and gw_status == 'active'):
             if sub.status in ('created', 'authenticated', 'pending', 'past_due', 'paused', 'halted'):
                 sub.status = 'active'

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { api, API_BASE_URL } from "@/utils/api";
 import { getAccessToken, isAuthenticated } from "@/utils/auth";
 import DashboardLayout from "@/components/DashboardLayout";
+import FeaturePaywallGate from "@/components/billing/FeaturePaywallGate";
 import { useToast } from "@/context/ToastContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useFinancialYear } from "@/context/FinancialYearContext";
@@ -1378,6 +1379,11 @@ export default function BankingPage() {
 
   return (
     <DashboardLayout>
+      <FeaturePaywallGate
+        featureKey="banking_reconciliation"
+        featureTitle="Bank Statement Parsing & Auto-Reconciliation"
+        description="AI-powered bank statement PDF/Excel parsing and automated voucher matching are available on paid plans or during your 7-day free trial."
+      >
       <div className="space-y-6 pb-12">
         {/* Top Header */}
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-border/40 pb-5">
@@ -1648,6 +1654,7 @@ export default function BankingPage() {
           onSuccess={handleBankAdded}
         />
       </div>
+      </FeaturePaywallGate>
     </DashboardLayout>
   );
 }

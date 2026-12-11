@@ -234,6 +234,7 @@ class SubscriptionCreateRequestSerializer(serializers.Serializer):
     company_id = serializers.UUIDField(required=False)
     quantity = serializers.IntegerField(required=False, default=1, min_value=1, max_value=100)
     start_at = serializers.DateTimeField(required=False, allow_null=True)
+    start_trial = serializers.BooleanField(required=False, default=False)
     offer_id = serializers.CharField(required=False, allow_blank=True, max_length=100)
 
 

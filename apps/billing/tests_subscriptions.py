@@ -821,3 +821,193 @@ class PostgresInvoiceConcurrencyTransactionTests(TransactionTestCase):
         self.assertEqual(sorted(int(x.split("-")[-1]) for x in inv_nums), list(range(1, 9)))
         self.assertEqual(sorted(int(x.split("-")[-1]) for x in cn_nums), list(range(1, 9)))
 
+
+class FreeTrialAutopaySubscriptionTests(TestCase):
+    """Verify free trial options and trial activation only after Autopay authorization."""
+
+    def setUp(self):
+        from apps.accounts.models import User
+        from apps.companies.models import Company, UserCompany
+        from apps.billing.services.entitlement_service import EntitlementService
+
+        EntitlementService.sync_default_plans()
+        self.user = User.objects.create_user(
+            email="trial_owner@example.com",
+            password="StrongPassword123!",
+        )
+        self.company = Company.objects.create(
+            name="Trial Sandbox Co",
+            email="trial_owner@example.com",
+        )
+        UserCompany.objects.create(user=self.user, company=self.company, role="OWNER")
+
+    def test_trial_starts_after_autopay_authentication_and_blocks_repeat_trial(self):
+        from unittest.mock import patch
+        from rest_framework.exceptions import ValidationError
+        from apps.billing.models import Subscription
+        from apps.billing.services.entitlement_service import EntitlementService
+        from apps.billing.services.subscription_service import SubscriptionService
+
+        self.assertTrue(SubscriptionService.is_company_trial_eligible(self.company))
+
+        with patch("apps.billing.services.subscription_service.SubscriptionService.ensure_razorpay_plan", return_value="plan_rzp_growth"), \
+             patch("apps.billing.services.razorpay_service.RazorpayService.create_subscription") as mock_create, \
+             patch("apps.billing.services.razorpay_service.RazorpayService.get_key_id", return_value="rzp_test_key"):
+            mock_create.return_value = {
+                "id": "sub_trial_001",
+                "status": "created",
+                "total_count": 10,
+                "paid_count": 0,
+                "remaining_count": 10,
+                "short_url": "https://rzp.io/i/trial001",
+            }
+            checkout = SubscriptionService.create_subscription_checkout(
+                company=self.company,
+                user=self.user,
+                plan_id="growth",
+                start_trial=True,
+            )
+
+        self.assertTrue(checkout["start_trial"])
+        self.assertEqual(checkout["trial_days"], 7)
+        self.assertIsNotNone(checkout["trial_end_at"])
+        self.assertIsNotNone(mock_create.call_args.kwargs.get("start_at"))
+
+        # Before Autopay is completed, company has NO paid access
+        pre_auth_ent = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertFalse(pre_auth_ent["has_paid_access"])
+        self.assertFalse(pre_auth_ent["in_trial"])
+
+        sub = Subscription.objects.get(razorpay_subscription_id="sub_trial_001")
+        self.assertIsNone(sub.trial_end_at)
+
+        # Complete Autopay mandate verification
+        from apps.billing.services.razorpay_service import RazorpayService
+        with patch("apps.billing.services.razorpay_service.RazorpayService.verify_subscription_payment_signature", return_value=True), \
+             patch("apps.billing.services.razorpay_service.RazorpayService.fetch_payment") as mock_pay, \
+             patch("apps.billing.services.razorpay_service.RazorpayService.fetch_subscription") as mock_sub:
+            mock_pay.return_value = {
+                "id": "pay_auth_001",
+                "subscription_id": "sub_trial_001",
+                "status": "authorized",
+                "amount": 500,
+                "currency": "INR",
+                "method": "upi",
+            }
+            mock_sub.return_value = {
+                "id": "sub_trial_001",
+                "status": "authenticated",
+                "paid_count": 0,
+                "remaining_count": 10,
+                "start_at": int(sub.start_at.timestamp()),
+                "charge_at": int(sub.start_at.timestamp()),
+            }
+            sig = RazorpayService.compute_subscription_signature("sub_trial_001", "pay_auth_001")
+            result = SubscriptionService.verify_subscription_checkout(
+                company=self.company,
+                razorpay_subscription_id="sub_trial_001",
+                razorpay_payment_id="pay_auth_001",
+                razorpay_signature=sig,
+                user=self.user,
+            )
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["auth_only"])
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, "authenticated")
+        self.assertIsNotNone(sub.trial_end_at)
+
+        # Immediately after Autopay auth, trial is active and features are unlocked
+        post_auth_ent = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertTrue(post_auth_ent["has_paid_access"])
+        self.assertTrue(post_auth_ent["in_trial"])
+        self.assertEqual(post_auth_ent["access_state"], "trial")
+        self.assertTrue(post_auth_ent["features"]["bi_sales_timeline"])
+
+        # Company can no longer claim a second free trial
+        self.assertFalse(SubscriptionService.is_company_trial_eligible(self.company))
+        with self.assertRaises(ValidationError):
+            SubscriptionService.create_subscription_checkout(
+                company=self.company,
+                user=self.user,
+                plan_id="pro_ai",
+                start_trial=True,
+            )
+
+    def test_card_autopay_trial_and_expiry_revokes_access(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from django.utils import timezone
+        from apps.billing.models import Subscription
+        from apps.billing.services.entitlement_service import EntitlementService
+        from apps.billing.services.razorpay_service import RazorpayService
+        from apps.billing.services.subscription_service import SubscriptionService
+
+        with patch("apps.billing.services.subscription_service.SubscriptionService.ensure_razorpay_plan", return_value="plan_rzp_pro_ai"), \
+             patch("apps.billing.services.razorpay_service.RazorpayService.create_subscription") as mock_create, \
+             patch("apps.billing.services.razorpay_service.RazorpayService.get_key_id", return_value="rzp_test_key"):
+            mock_create.return_value = {
+                "id": "sub_trial_card_001",
+                "status": "created",
+                "total_count": 10,
+                "paid_count": 0,
+                "remaining_count": 10,
+                "short_url": "https://rzp.io/i/trialcard001",
+            }
+            checkout = SubscriptionService.create_subscription_checkout(
+                company=self.company,
+                user=self.user,
+                plan_id="pro_ai",
+                start_trial=True,
+            )
+
+        self.assertTrue(checkout["start_trial"])
+        sub = Subscription.objects.get(razorpay_subscription_id="sub_trial_card_001")
+
+        # Complete Card Autopay mandate verification
+        with patch("apps.billing.services.razorpay_service.RazorpayService.verify_subscription_payment_signature", return_value=True), \
+             patch("apps.billing.services.razorpay_service.RazorpayService.fetch_payment") as mock_pay, \
+             patch("apps.billing.services.razorpay_service.RazorpayService.fetch_subscription") as mock_sub:
+            mock_pay.return_value = {
+                "id": "pay_card_auth_001",
+                "subscription_id": "sub_trial_card_001",
+                "status": "authorized",
+                "amount": 200,
+                "currency": "INR",
+                "method": "card",
+            }
+            mock_sub.return_value = {
+                "id": "sub_trial_card_001",
+                "status": "authenticated",
+                "paid_count": 0,
+                "remaining_count": 10,
+                "start_at": int(sub.start_at.timestamp()),
+                "charge_at": int(sub.start_at.timestamp()),
+            }
+            sig = RazorpayService.compute_subscription_signature("sub_trial_card_001", "pay_card_auth_001")
+            result = SubscriptionService.verify_subscription_checkout(
+                company=self.company,
+                razorpay_subscription_id="sub_trial_card_001",
+                razorpay_payment_id="pay_card_auth_001",
+                razorpay_signature=sig,
+                user=self.user,
+            )
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["auth_only"])
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, "authenticated")
+        self.assertEqual(sub.payment_method_type, "card")
+        self.assertIsNotNone(sub.trial_end_at)
+
+        post_auth_ent = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertTrue(post_auth_ent["has_paid_access"])
+        self.assertTrue(post_auth_ent["in_trial"])
+        self.assertEqual(post_auth_ent["access_state"], "trial")
+
+        # Once trial_end_at passes without recurring charge activation, trial access expires
+        sub.trial_end_at = timezone.now() - timedelta(minutes=5)
+        sub.save(update_fields=["trial_end_at"])
+        expired_ent = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertFalse(expired_ent["has_paid_access"])
+        self.assertFalse(expired_ent["in_trial"])

@@ -42,6 +42,7 @@ class EntitlementService:
                     "billing_period": plan_data.get("billing_period", "yearly"),
                     "billing_interval_count": plan_data.get("billing_interval_count", 1),
                     "default_total_count": plan_data.get("default_total_count", 10),
+                    "trial_days": plan_data.get("trial_days", 0),
                     "base_amount_paise": plan_data["base_amount_paise"],
                     "tax_rate": plan_data["tax_rate"],
                     "tax_amount_paise": plan_data["tax_amount_paise"],
@@ -351,4 +352,3 @@ class EntitlementService:
             f"(removed_subscriptions={removed_count}, reset_usage={reset_usage})"
         )
         return removed_count
-

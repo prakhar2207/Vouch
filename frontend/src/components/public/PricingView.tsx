@@ -43,6 +43,7 @@ interface Plan {
   description: string;
   target_persona: string;
   billing_interval: string;
+  trial_days?: number;
   base_amount_paise: number;
   base_amount_rupees: string;
   tax_amount_rupees: string;
@@ -220,10 +221,12 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
   const [plans, setPlans] = useState<Plan[]>(STATIC_FALLBACK_PLANS);
   const [billingInterval, setBillingInterval] = useState<"annual" | "monthly" | "quarterly">("annual");
   const [processingPlanId, setProcessingPlanId] = useState<string | null>(null);
+  const [processingMode, setProcessingMode] = useState<"trial" | "direct" | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
   const [currentSubPlanId, setCurrentSubPlanId] = useState<string | null>(null);
   const [activeSubMeta, setActiveSubMeta] = useState<ActiveSubMeta | null>(null);
+  const [trialEligible, setTrialEligible] = useState<boolean>(true);
 
   const isAuthed = useSyncExternalStore(
     (onStoreChange) => {
@@ -263,6 +266,9 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
         try {
           const subRes = await api.get(`/api/v1/billing/subscription/?company_id=${targetCompany.id}`);
           if (!active) return;
+          if (typeof subRes.data?.trial_eligible === "boolean") {
+            setTrialEligible(subRes.data.trial_eligible);
+          }
           if (subRes.data?.subscription?.plan?.id && subRes.data?.subscription?.is_currently_active) {
             const sub = subRes.data.subscription;
             setCurrentSubPlanId(sub.plan.id);
@@ -291,13 +297,14 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
     };
   }, [isAuthed, targetCompany?.id]);
 
-  const handleSelectPlan = async (plan: Plan) => {
+  const handleSelectPlan = async (plan: Plan, opts?: { startTrial?: boolean }) => {
     setCheckoutError(null);
     setCheckoutNotice(null);
+    const startTrial = Boolean(opts?.startTrial);
 
     // If not authenticated, redirect to register/login with intent
     if (!isAuthed) {
-      router.push(`/register?plan=${plan.id}`);
+      router.push(`/register?plan=${plan.id}${startTrial ? "&trial=1" : ""}`);
       return;
     }
 
@@ -307,6 +314,7 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
     }
 
     setProcessingPlanId(plan.id);
+    setProcessingMode(startTrial ? "trial" : "direct");
 
     try {
       // If company already has an active recurring Card/eMandate subscription, switch plan via Razorpay Update API
@@ -332,6 +340,7 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
       const subRes = await api.post("/api/v1/billing/subscriptions/create/", {
         plan_id: plan.id,
         company_id: targetCompany.id,
+        start_trial: startTrial,
       });
 
       const checkout = subRes.data?.checkout;
@@ -354,7 +363,9 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
         key: razorpayKeyId,
         subscriptionId,
         name: "SriLekh Accounting",
-        description: `${plan.name} (${plan.billing_interval.replace("_", " ")}) Subscription (+ 18% GST)`,
+        description: startTrial
+          ? `${plan.name} — ${plan.trial_days ?? 7}-Day Free Trial (Autopay Mandate)`
+          : `${plan.name} (${plan.billing_interval.replace("_", " ")}) Subscription (+ 18% GST)`,
         prefill: {
           name: targetCompany.name,
           email: targetCompany.email || "",
@@ -389,6 +400,7 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
             );
           } finally {
             setProcessingPlanId(null);
+            setProcessingMode(null);
           }
         },
         onError: (err: RazorpayErrorPayload | Error) => {
@@ -396,6 +408,7 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
             extractCheckoutErrorMessage(err, "Payment authorization failed. Please try again.")
           );
           setProcessingPlanId(null);
+          setProcessingMode(null);
         },
         onDismiss: () => {
           if (typeof window !== "undefined") {
@@ -403,6 +416,7 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
           }
           setCheckoutNotice("Subscription checkout was cancelled. No charges were made — click a plan to try again.");
           setProcessingPlanId(null);
+          setProcessingMode(null);
         },
       });
     } catch (err: unknown) {
@@ -410,6 +424,7 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
         extractCheckoutErrorMessage(err, "Checkout failed. Please try again.")
       );
       setProcessingPlanId(null);
+      setProcessingMode(null);
     }
   };
 
@@ -628,11 +643,52 @@ export function PricingView({ embeddedInPricingPage = false }: { embeddedInPrici
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                     <span>Current Active Plan</span>
                   </button>
+                ) : (plan.trial_days ?? 7) > 0 && trialEligible ? (
+                  <div className="space-y-2">
+                    <button
+                      onClick={() => handleSelectPlan(plan, { startTrial: true })}
+                      disabled={isProcessing}
+                      className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer ${
+                        isPopular
+                          ? "bg-[#162C5B] hover:bg-[#0F1E3D] dark:bg-[#E28123] dark:hover:bg-[#c86815] text-white"
+                          : "bg-slate-900 hover:bg-slate-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white"
+                      }`}
+                    >
+                      {isProcessing && processingMode === "trial" ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Initializing Trial Autopay...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>Start {plan.trial_days ?? 7}-Day Free Trial (Autopay)</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </>
+                      )}
+                    </button>
+                    <button
+                      onClick={() => handleSelectPlan(plan, { startTrial: false })}
+                      disabled={isProcessing}
+                      className="w-full py-2 px-3 rounded-xl text-[11px] font-semibold border border-border hover:bg-muted text-foreground transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {isProcessing && processingMode === "direct" ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Initializing Checkout...</span>
+                        </>
+                      ) : (
+                        <span>{isAuthed ? "Or Subscribe & Pay Now" : "Or Subscribe Directly"}</span>
+                      )}
+                    </button>
+                    <p className="text-[10px] text-center text-muted-foreground leading-snug">
+                      Free trial activates right after Autopay setup. Cancel anytime before day {plan.trial_days ?? 7}.
+                    </p>
+                  </div>
                 ) : (
                   <button
-                    onClick={() => handleSelectPlan(plan)}
+                    onClick={() => handleSelectPlan(plan, { startTrial: false })}
                     disabled={isProcessing}
-                    className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center gap-2 ${
+                    className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer ${
                       isPopular
                         ? "bg-[#162C5B] hover:bg-[#0F1E3D] dark:bg-[#E28123] dark:hover:bg-[#c86815] text-white"
                         : "bg-slate-900 hover:bg-slate-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white"

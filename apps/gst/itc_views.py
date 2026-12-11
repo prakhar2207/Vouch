@@ -18,6 +18,9 @@ from apps.companies.models import Company
 from apps.accounting.models import Voucher
 from apps.accounting.services.effective_voucher_service import EffectiveVoucherService
 from apps.accounts.permissions import get_authorized_company, user_has_company_roles, CanViewGST, CanReconcileGST
+from apps.billing.permissions import require_feature
+
+RequireGSTFeature = require_feature("gst_compliance", "GSTR-2B & ITC Risk Shield", "Starter")
 from apps.gst.models import (
     GSTR2BImport, GSTR2BRecord, GSTRegistration,
     VoucherGSTINAttributionLog, VoucherAttributionOperation
@@ -40,7 +43,7 @@ class GSTR2BUploadView(APIView):
     Ingests official GSTR-2B JSON or Excel file downloaded from the GST portal,
     and runs the 4-way reconciliation delta engine against purchase vouchers.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def post(self, request, *args, **kwargs):
@@ -137,7 +140,7 @@ class ITCReconciliationListView(APIView):
     Supports multi-GSTIN registration isolation and strict period validation.
     Delegates to ITCReconciliationService.get_scoped_reconciliation_data for 100% mathematical consistency.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, *args, **kwargs):
         company = get_authorized_company(request)
@@ -192,7 +195,7 @@ class ITCSmartPaymentHoldView(APIView):
     Enables/updates the Smart GST Payment Hold on a specific purchase voucher.
     MSMEs use this to pay base amount and withhold the GST portion until supplier files GSTR-1.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
 
     def post(self, request, *args, **kwargs):
         voucher_id = request.data.get('voucher_id')
@@ -235,7 +238,7 @@ class ITCVendorNoticeView(APIView):
     """
     Generates the WhatsApp Notice content and 1-click wa.me URL for chasing a defaulting vendor.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, voucher_id, *args, **kwargs):
         company = get_authorized_company(request)
@@ -255,7 +258,7 @@ class ITCSummaryView(APIView):
     Provides aggregated risk stats: ITC at risk, Safe ITC, Held amounts, Section 16(4) counts.
     Supports multi-GSTIN registration isolation and strict return period validation.
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, *args, **kwargs):
         company = get_authorized_company(request)
@@ -306,7 +309,7 @@ class ITCAvailablePeriodsView(APIView):
     - Purchase voucher periods in books
     - Standard monthly compliance periods for recent financial years (e.g. FY 2024-25, 2025-26, 2026-27)
     """
-    permission_classes = [IsAuthenticated, CanViewGST]
+    permission_classes = [IsAuthenticated, CanViewGST, RequireGSTFeature]
 
     def get(self, request, *args, **kwargs):
         company = get_authorized_company(request)
@@ -401,7 +404,7 @@ class ITCRunReconciliationView(APIView):
     """
     Manually re-triggers reconciliation across existing GSTR-2B data and purchase vouchers.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
 
     def post(self, request, *args, **kwargs):
         company = get_authorized_company(request)
@@ -424,7 +427,7 @@ class ITCVoucherAttributionAPIView(APIView):
     Safely assigns genuinely unmapped vouchers to an active verified GSTRegistration.
     Enforces atomic batch processing, row-level locks, cross-tenant rejection, and append-only audit trail.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
 
     def post(self, request, *args, **kwargs):
         company = get_authorized_company(request)
@@ -718,7 +721,7 @@ class ITCVoucherAttributionCorrectionAPIView(APIView):
     Allows authorized compliance officers to re-attribute previously assigned vouchers
     with mandatory justification audit logging.
     """
-    permission_classes = [IsAuthenticated, CanReconcileGST]
+    permission_classes = [IsAuthenticated, CanReconcileGST, RequireGSTFeature]
 
     def post(self, request, *args, **kwargs):
         request.data['is_correction'] = True

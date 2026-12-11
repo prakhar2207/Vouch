@@ -21,9 +21,12 @@ from apps.accounting.models import BankStatementImport, BankTransaction, PartyMa
 from apps.accounting.services.bank_statement_service import BankStatementService
 from apps.accounting.services.bank_reconciliation_service import BankReconciliationService
 from apps.accounts.permissions import get_authorized_company, IsCompanyMember, CanManageLedgers
+from apps.billing.permissions import require_feature
+
+RequireBankingFeature = require_feature("banking_reconciliation", "Bank Statement Parsing & Auto-Reconciliation", "Starter")
 
 class BankStatementUploadAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, *args, **kwargs):
         """
@@ -113,7 +116,7 @@ import json
 import ast
 
 class BankStatementBatchIngestAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, *args, **kwargs):
         """
@@ -150,7 +153,7 @@ class BankStatementBatchIngestAPIView(APIView):
             gc.collect()
 
 class BankTransactionListAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyMember]
+    permission_classes = [IsAuthenticated, IsCompanyMember, RequireBankingFeature]
 
     def get(self, request, *args, **kwargs):
         company = get_authorized_company(request)
@@ -325,7 +328,7 @@ class BankTransactionListAPIView(APIView):
 
 
 class BankTransactionResolveAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, pk, *args, **kwargs):
         """
@@ -365,7 +368,7 @@ class BankTransactionResolveAPIView(APIView):
 
 
 class BankTransactionBulkResolveAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, *args, **kwargs):
         """
@@ -440,7 +443,7 @@ class BankTransactionBulkResolveAPIView(APIView):
 
 
 class PartyMappingListAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def get(self, request, *args, **kwargs):
         company = get_authorized_company(request)
@@ -473,7 +476,7 @@ class PartyMappingListAPIView(APIView):
 
 
 class BankSummaryAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyMember]
+    permission_classes = [IsAuthenticated, IsCompanyMember, RequireBankingFeature]
 
     def get(self, request, *args, **kwargs):
         company = get_authorized_company(request)
@@ -512,7 +515,7 @@ class BankSummaryAPIView(APIView):
 
 
 class BankTransactionDetailAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, pk, *args, **kwargs):
         """
@@ -553,7 +556,7 @@ class BankTransactionDetailAPIView(APIView):
 
 
 class BankStatementImportListAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyMember]
+    permission_classes = [IsAuthenticated, IsCompanyMember, RequireBankingFeature]
 
     def get(self, request, *args, **kwargs):
         """
@@ -602,7 +605,7 @@ class BankStatementImportListAPIView(APIView):
 
 
 class BankStatementImportDetailAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, pk, *args, **kwargs):
         """
@@ -650,7 +653,7 @@ class BankStatementImportDetailAPIView(APIView):
 
 
 class BankTransactionUnreconcileAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, pk, *args, **kwargs):
         """
@@ -672,7 +675,7 @@ class BankTransactionUnreconcileAPIView(APIView):
 
 
 class BankTransactionRestoreAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, pk, *args, **kwargs):
         """
@@ -689,7 +692,7 @@ class BankTransactionRestoreAPIView(APIView):
 
 
 class BankStatementImportRestoreAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, pk, *args, **kwargs):
         """
@@ -710,7 +713,7 @@ class BankStatementImportRestoreAPIView(APIView):
 
 
 class BankTransactionToggleDirectionAPIView(APIView):
-    permission_classes = [IsAuthenticated, CanManageLedgers]
+    permission_classes = [IsAuthenticated, CanManageLedgers, RequireBankingFeature]
 
     def post(self, request, pk, *args, **kwargs):
         """
@@ -849,7 +852,7 @@ class BankReconciliationStatementAPIView(APIView):
     Statutory Bank Reconciliation Statement (BRS) Endpoint.
     Generates classical 2-column BRS report for any bank ledger as of a specific date.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireBankingFeature]
 
     def get(self, request, bank_ledger_id=None):
         company = get_authorized_company(request)

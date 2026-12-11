@@ -94,6 +94,9 @@ TIER_LIMITS = {
 }
 
 
+DEFAULT_FREE_TRIAL_DAYS = 7
+
+
 def _build_plan(
     *,
     plan_id: str,
@@ -110,6 +113,7 @@ def _build_plan(
     tax_amount_paise: int,
     total_amount_paise: int,
     tier_order: int,
+    trial_days: int = DEFAULT_FREE_TRIAL_DAYS,
 ):
     return {
         "id": plan_id,
@@ -122,6 +126,7 @@ def _build_plan(
         "billing_period": billing_period,
         "billing_interval_count": billing_interval_count,
         "default_total_count": default_total_count,
+        "trial_days": trial_days,
         "base_amount_paise": base_amount_paise,
         "tax_rate": Decimal("18.00"),
         "tax_amount_paise": tax_amount_paise,
@@ -331,18 +336,18 @@ APPROVED_PLANS = [
     ),
 ]
 
-# Baseline fallback entitlements for unsubscribed/free workspaces
+# Baseline fallback entitlements for unsubscribed/free workspaces (Manual Accounting Only)
 DEFAULT_BASELINE_ENTITLEMENTS = {
     "plan_id": "free_tier",
     "plan_name": "Free Starter Access",
     "status": "active",
     "features": {
-        "b2b_edi_network": True,
+        "b2b_edi_network": False,
         "sales_invoicing": True,
         "double_entry_accounting": True,
-        "gst_compliance": True,
+        "gst_compliance": False,
         "inventory_management": True,
-        "banking_reconciliation": True,
+        "banking_reconciliation": False,
         "offline_pwa": True,
         "audit_trail": True,
         "bi_sales_timeline": False,
@@ -356,7 +361,7 @@ DEFAULT_BASELINE_ENTITLEMENTS = {
         "bi_cash_cycle": False,
     },
     "limits": {
-        "ocr_fast_daily": 2,
+        "ocr_fast_daily": 0,
         "ocr_deep_daily": 0,
     },
 }

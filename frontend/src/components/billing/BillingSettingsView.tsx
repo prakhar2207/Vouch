@@ -401,7 +401,7 @@ export function BillingSettingsView() {
               </h2>
               <span
                 className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                  subInfo?.status === "active"
+                  subInfo?.status === "active" || (subInfo?.status === "authenticated" && Boolean(subInfo?.trial_end_at))
                     ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20"
                     : subInfo?.status === "cancelled" || subInfo?.status === "pending"
                     ? "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20"
@@ -410,7 +410,11 @@ export function BillingSettingsView() {
                     : "bg-slate-500/10 text-slate-700 dark:text-slate-400 border border-slate-500/20"
                 }`}
               >
-                {subInfo?.status ? subInfo.status.toUpperCase() : "FREE TIER"}
+                {subInfo?.status === "authenticated" && subInfo?.trial_end_at
+                  ? "FREE TRIAL (AUTOPAY ACTIVE)"
+                  : subInfo?.status
+                  ? subInfo.status.toUpperCase()
+                  : "FREE TIER"}
               </span>
               {subInfo?.subscription_mode === "recurring" && (
                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 inline-flex items-center gap-1">

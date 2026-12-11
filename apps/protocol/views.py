@@ -3,6 +3,9 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
+from apps.billing.permissions import require_feature
+
+RequireEDIFeature = require_feature("b2b_edi_network", "B2B EDI Network", "Starter")
 
 from apps.companies.models import Company
 from django.db import IntegrityError, transaction
@@ -23,7 +26,7 @@ class ProtocolSyncAPIView(APIView):
     computes independent Merkle roots, and executes authoritative Ledger Bridge.
     Enforces strict JWT authentication and tenant membership authorization.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireEDIFeature]
 
     def post(self, request, *args, **kwargs):
         data = request.data
@@ -88,6 +91,47 @@ class ProtocolSyncAPIView(APIView):
                     "status": "SYNC_REJECTED",
                     "reason": f"Malformed canonical_transaction payload: {ex}"
                 }, status=status.HTTP_400_BAD_REQUEST)
+            claimed_hash = data.get("canonical_tx_hash")
+            if claimed_hash and claimed_hash != canonical_tx.canonical_hash:
+                return Response({"status": "SYNC_REJECTED", "reason": "Canonical transaction hash mismatch."}, status=status.HTTP_400_BAD_REQUEST)
+
+            # A canonical accounting payload is executable only after both
+            # authenticated EDI parties have committed the matching session.
+            session_id = data.get("session_id")
+            if not session_id or canonical_tx.transaction_id != tx_id:
+                return Response({"error": "A committed session_id matching transaction_id is required.", "status": "SESSION_REQUIRED"}, status=403)
+            session = EdiSession.objects.select_related(
+                "initiator_company", "responder_company", "initiator_device", "responder_device"
+            ).filter(session_id=session_id).first()
+            if (
+                not session or not session.identity_verified
+                or session.current_state != EdiState.COMMITTED.name
+                or session.transaction_id != tx_id
+                or not session.expires_at or timezone.now() >= session.expires_at
+                or not session.initiator_company_id or not session.responder_company_id
+                or not session.initiator_device_id or not session.responder_device_id
+                or str(company.id) not in {str(session.initiator_company_id), str(session.responder_company_id)}
+                or not session.initiator_company.is_active or not session.responder_company.is_active
+                or session.initiator_device.status != "ACTIVE" or session.responder_device.status != "ACTIVE"
+            ):
+                return Response({"error": "EDI session is not a committed, active session for this tenant and transaction.", "status": "SESSION_INVALID"}, status=403)
+
+            def matches(entity, party):
+                identity_type = (entity.identity_type or "").upper()
+                identity_value = (entity.identity_value or "").strip()
+                if identity_type == "GSTIN":
+                    expected = (party.gstin or "").strip()
+                    return bool(expected) and identity_value.casefold() == expected.casefold()
+                if identity_type in {"COMPANY_ID", "COMPANY", "TENANT_ID"}:
+                    return identity_value == str(party.id)
+                return False
+
+            parties = (session.initiator_company, session.responder_company)
+            if not (
+                (matches(canonical_tx.source_entity, parties[0]) and matches(canonical_tx.destination_entity, parties[1]))
+                or (matches(canonical_tx.source_entity, parties[1]) and matches(canonical_tx.destination_entity, parties[0]))
+            ):
+                return Response({"error": "Canonical transaction parties do not match the committed EDI session.", "status": "PARTY_MISMATCH"}, status=403)
 
         try:
             sync_result = SyncService.process_sync_payload(
@@ -211,7 +255,7 @@ class ProtocolCommitmentAPIView(APIView):
     Retrieves latest cryptographic commitment and 4-way Merkle state roots.
     Enforces JWT authentication and tenant boundary isolation.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireEDIFeature]
 
     def get(self, request, tx_id, *args, **kwargs):
         commitment = CryptographicCommitment.objects.filter(transaction__transaction_id=tx_id).order_by('-created_at').first()
@@ -246,7 +290,7 @@ class ProtocolDeviceRegistrationAPIView(APIView):
     Binds an offline client device identity (device_id, replica_id) to an enterprise Company,
     records its Ed25519 public key, and enables fail-closed cryptographic sync.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireEDIFeature]
 
     def post(self, request, *args, **kwargs):
         data = request.data
@@ -355,7 +399,7 @@ class ProtocolDeviceRotationAPIView(APIView):
     Cryptographic Key Rotation Endpoint for Authorized Devices.
     Replaces the device's public key with a new active key while preserving audit continuity.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireEDIFeature]
 
     def post(self, request, *args, **kwargs):
         data = request.data
@@ -465,7 +509,7 @@ class ProtocolDeviceRevocationAPIView(APIView):
     Cryptographic Device Revocation Endpoint.
     Instantly disables a lost, stolen, or decommissioned client device.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireEDIFeature]
 
     def post(self, request, *args, **kwargs):
         data = request.data
@@ -516,7 +560,7 @@ class ProtocolPendingMappingsAPIView(APIView):
     Enforces strict multi-tenant isolation: callers may only view mappings intended
     for their authenticated company.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireEDIFeature]
 
     def get(self, request, *args, **kwargs):
         user = request.user
@@ -591,7 +635,7 @@ class ProtocolMappingApprovalAPIView(APIView):
     Guarantees idempotency via select_for_update() row locking, records approver identity and timestamp,
     and revalidates target product existence in local inventory.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, RequireEDIFeature]
 
     def post(self, request, *args, **kwargs):
         data = request.data

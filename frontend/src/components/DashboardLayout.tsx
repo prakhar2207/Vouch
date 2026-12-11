@@ -16,6 +16,7 @@ import { useFinancialYear } from "@/context/FinancialYearContext";
 import { useAccountingPeriod } from "@/context/PeriodContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useRole } from "@/hooks/useRole";
+import { useBillingEntitlements } from "@/hooks/useBillingEntitlements";
 import {
   Calendar,
   Building2,
@@ -111,6 +112,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const { displayPeriod, shortDisplayPeriod, isCustomPeriod, resetToCurrentFY, setIsPeriodModalOpen, setIsSplitModalOpen } = useAccountingPeriod();
   const { activeCompany, availableCompanies, switchCompany } = useCompany();
   const { user, role, isAdmin, isOwner, isCA, isEmployee, isViewer, canManageSettings } = useRole();
+  const { loading: billingLoading, entitlements: billingEntitlements, trialEligible } = useBillingEntitlements();
 
   // Superadmin isolation: platform superadmin only sees the Superadmin Command Center, never company dashboards
   useEffect(() => {
@@ -807,6 +809,29 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
           {/* Right Section: Workspace Context, Quick Search & Utilities */}
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 ml-auto pr-0.5 min-w-0">
+            {/* Upfront Free Trial / Upgrade CTA */}
+            {!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access && (
+              <Link
+                href="/pricing"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm shadow-amber-500/20 transition-all shrink-0 whitespace-nowrap"
+                title={trialEligible ? "Start 7-Day Free Trial with UPI AutoPay or Card Autopay" : "Upgrade to unlock GST, AI OCR & Bank Reconciliation"}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">{trialEligible ? "7-Day Free Trial" : "Upgrade"}</span>
+                <span className="md:hidden">{trialEligible ? "Trial" : "Pro"}</span>
+              </Link>
+            )}
+            {!billingLoading && billingEntitlements?.in_trial && (
+              <Link
+                href="/settings/billing"
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all shrink-0 whitespace-nowrap"
+                title="7-Day Free Trial Active (Autopay) — Manage in Billing"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Trial Active</span>
+              </Link>
+            )}
+
             {/* Universal + NEW Action Button (Grouped with user actions, visible across all devices) */}
             <button
               id="tour-universal-new-btn"
@@ -1080,6 +1105,22 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <span>Settings</span>
                     </Link>
                   )}
+                  <Link
+                    href={!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access ? "/pricing" : "/settings/billing"}
+                    onClick={() => setIsUserMenuOpen(false)}
+                    className="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-foreground hover:bg-muted/70 transition-colors"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                      <span>
+                        {!billingLoading && billingEntitlements && !billingEntitlements.has_paid_access
+                          ? trialEligible
+                            ? "Start 7-Day Free Trial"
+                            : "Upgrade Plan"
+                          : "Billing & Subscription"}
+                      </span>
+                    </span>
+                  </Link>
                   <button
                     onClick={() => {
                       setIsUserMenuOpen(false);

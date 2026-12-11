@@ -116,6 +116,7 @@ class CompanySubscriptionView(APIView):
             "periods": SubscriptionPeriodSerializer(periods, many=True).data,
             "plan_changes": PlanChangeHistorySerializer(plan_changes, many=True).data,
             "entitlements": entitlements,
+            "trial_eligible": SubscriptionService.is_company_trial_eligible(company),
             "daily_usage": {
                 "ocr_fast_scans": fast_usage,
                 "ocr_deep_scans": deep_usage,
@@ -312,6 +313,7 @@ class SubscriptionCreateAPIView(APIView):
                 plan_id=serializer.validated_data['plan_id'],
                 quantity=serializer.validated_data.get('quantity', 1),
                 start_at=serializer.validated_data.get('start_at'),
+                start_trial=serializer.validated_data.get('start_trial', False),
                 offer_id=serializer.validated_data.get('offer_id') or None,
             )
         except RazorpayAuthError as e:
