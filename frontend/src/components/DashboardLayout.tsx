@@ -250,7 +250,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <div className="w-full max-w-[100vw] px-2.5 sm:px-3.5 xl:px-4 2xl:px-5 h-14 flex items-center justify-between gap-1 sm:gap-1.5 min-w-0">
           
           {/* Left Section: Brand & Primary Nav */}
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
             {/* Mobile & Tablet Navigation Drawer Trigger */}
             <button
               type="button"
@@ -809,28 +809,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
           {/* Right Section: Workspace Context, Quick Search & Utilities */}
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 ml-auto pr-0.5 min-w-0">
-            {/* Upfront Free Trial / Upgrade CTA (2xl+ header only so 1280-1440px desktop nav never clips; Dashboard banner, Drawer & Profile menu cover all sizes) */}
-            {!billingLoading && !billingEntitlements?.has_paid_access && (
-              <Link
-                href={trialEligible ? "/pricing?trial=1" : "/pricing"}
-                className="hidden 2xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm shadow-amber-500/20 transition-all shrink-0 whitespace-nowrap"
-                title={trialEligible ? "Start 7-Day Free Trial with UPI AutoPay or Card Autopay" : "Upgrade to unlock GST, AI OCR & Bank Reconciliation"}
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span>{trialEligible ? "7-Day Free Trial" : "Upgrade"}</span>
-              </Link>
-            )}
-            {!billingLoading && billingEntitlements?.in_trial && (
-              <Link
-                href="/settings/billing"
-                className="hidden 2xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all shrink-0 whitespace-nowrap"
-                title="7-Day Free Trial Active (Autopay) — Manage in Billing"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                <span>Trial Active</span>
-              </Link>
-            )}
-
             {/* Universal + NEW Action Button (Grouped with user actions, visible across all devices) */}
             <button
               id="tour-universal-new-btn"
