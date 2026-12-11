@@ -352,3 +352,12 @@ class CAActivityLog(models.Model):
 
     def delete(self, *args, **kwargs):
         raise PermissionDenied("CAActivityLog is immutable and cannot be deleted.")
+
+
+from apps.ca_practice.engagement_models import (  # noqa: E402, F401
+    CAClientEngagement,
+    CAEngagementAuditLog,
+    CAEngagementInvitation,
+    CAEngagementMemberAssignment,
+    CAEngagementScope,
+)

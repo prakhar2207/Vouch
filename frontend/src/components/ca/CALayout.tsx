@@ -20,13 +20,14 @@ import {
   ArrowLeftRight,
   Lock,
 } from 'lucide-react';
-import { caApi, CAPractice, CAProfile, CAWorkspaceContext } from '@/lib/api/ca';
+import { caApi, CAClientEngagement, CAPractice, CAProfile, CAWorkspaceContext } from '@/lib/api/ca';
 import { getUser, removeTokens } from '@/utils/auth';
 
 interface CALayoutProps {
   children: React.ReactNode;
   selectedPracticeId?: string;
   onPracticeChange?: (practiceId: string) => void;
+  activeEngagementId?: string;
 }
 
 const STATUS_BADGE: Record<string, string> = {
@@ -37,12 +38,13 @@ const STATUS_BADGE: Record<string, string> = {
   SUSPENDED: 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30',
 };
 
-export function CALayout({ children, selectedPracticeId, onPracticeChange }: CALayoutProps) {
+export function CALayout({ children, selectedPracticeId, onPracticeChange, activeEngagementId }: CALayoutProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [context, setContext] = useState<CAWorkspaceContext | null>(null);
   const [profile, setProfile] = useState<CAProfile | null>(null);
   const [practices, setPractices] = useState<CAPractice[]>([]);
+  const [clients, setClients] = useState<CAClientEngagement[]>([]);
   const [isReviewer, setIsReviewer] = useState(false);
 
   useEffect(() => {
@@ -64,6 +66,7 @@ export function CALayout({ children, selectedPracticeId, onPracticeChange }: CAL
         }
         if (ctx.is_verified_ca) {
           caApi.listPractices().then((list) => active && setPractices(list)).catch(() => {});
+          caApi.listClientPortfolio({ page_size: 50 }).then((res) => active && setClients(res.results)).catch(() => {});
         }
       } catch {
         // Handled by individual pages or auth interceptor
@@ -82,6 +85,7 @@ export function CALayout({ children, selectedPracticeId, onPracticeChange }: CAL
 
   const navItems = [
     { href: '/ca', label: 'Practice Overview', icon: LayoutDashboard, requiresVerified: true },
+    { href: '/ca/clients', label: 'My Clients', icon: Briefcase, requiresVerified: true },
     { href: '/ca/profile', label: 'CA Identity & Profile', icon: UserCheck, requiresVerified: false },
     { href: '/ca/practice', label: 'Practice Details', icon: Building2, requiresVerified: true },
     { href: '/ca/members', label: 'Team & Members', icon: Users, requiresVerified: true },
@@ -96,7 +100,6 @@ export function CALayout({ children, selectedPracticeId, onPracticeChange }: CAL
   ];
 
   const futureModules = [
-    { label: 'Client Engagements', phase: 'Phase 2', icon: Briefcase },
     { label: 'Compliance Calendar', phase: 'Phase 3', icon: CalendarClock },
     { label: 'Form 26 / 3CD Tax Workspace', phase: 'Phase 4', icon: FileSpreadsheet },
   ];
@@ -150,6 +153,34 @@ export function CALayout({ children, selectedPracticeId, onPracticeChange }: CAL
               {practices.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name} ({p.practice_type === 'CA_FIRM' ? 'Firm' : 'Individual'})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Active Client Switcher (Authorized Engagements Only) */}
+        {context?.is_verified_ca && (
+          <div className="px-4 py-3 border-b border-border/50">
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+              Client Switcher ({clients.length})
+            </label>
+            <select
+              value={activeEngagementId || ''}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                if (nextId) {
+                  router.push(`/ca/clients/${nextId}`);
+                } else {
+                  router.push('/ca/clients');
+                }
+              }}
+              className="w-full text-xs bg-background border border-border rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-primary/30"
+            >
+              <option value="">-- Select Authorized Client --</option>
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.company_name} ({c.engagement_code})
                 </option>
               ))}
             </select>

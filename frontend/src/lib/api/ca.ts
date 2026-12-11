@@ -121,6 +121,73 @@ export interface CAActivityLog {
   created_at: string;
 }
 
+export interface CAEngagementScope {
+  id: string;
+  version: number;
+  can_view_accounting: boolean;
+  can_view_inventory: boolean;
+  can_view_banking: boolean;
+  can_view_documents: boolean;
+  can_download_documents: boolean;
+  allowed_document_categories: string[];
+  can_view_gst: boolean;
+  can_prepare_gst_returns: boolean;
+  can_submit_gst_returns: boolean;
+  restrict_gstins: boolean;
+  allowed_gstins: string[];
+  restrict_financial_years: boolean;
+  allowed_financial_years: string[];
+  can_edit_vouchers: boolean;
+  can_delete_records: boolean;
+  human_summary: string[];
+  updated_at: string;
+}
+
+export interface CAEngagementAssignment {
+  id: string;
+  engagement: string;
+  user: string;
+  ca_email: string;
+  professional_name: string;
+  icai_membership_number: string;
+  status: 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'EXPIRED' | 'REVOKED' | 'REJECTED';
+  is_lead_ca: boolean;
+  valid_to: string | null;
+  client_approved_at: string | null;
+}
+
+export interface CAClientEngagement {
+  id: string;
+  engagement_code: string;
+  practice: string;
+  practice_name: string;
+  practice_type: CAPracticeType;
+  company: string | null;
+  company_name: string;
+  company_gstin: string;
+  gstin_count: number;
+  prospective_client_name: string;
+  prospective_client_email: string;
+  client_entity_type: string;
+  client_pan_masked: string;
+  status: 'DRAFT' | 'INVITED' | 'PENDING_CLIENT_ACCEPTANCE' | 'ACTIVE' | 'SUSPENDED' | 'EXPIRED' | 'REVOKED' | 'REJECTED';
+  requested_at: string;
+  accepted_at: string | null;
+  valid_from: string | null;
+  valid_to: string | null;
+  last_accessed_at: string | null;
+  notes: string;
+  scope: CAEngagementScope;
+  assigned_cas: CAEngagementAssignment[];
+}
+
+export interface CAClientPortfolioResponse {
+  count: number;
+  page: number;
+  page_size: number;
+  results: CAClientEngagement[];
+}
+
 export const caApi = {
   getContext: () => api.get<CAWorkspaceContext>('/api/v1/ca/context/').then((r) => r.data),
   getProfile: () => api.get<CAProfile>('/api/v1/ca/profile/').then((r) => r.data),
@@ -176,4 +243,60 @@ export const caApi = {
         params: practiceId ? { practice_id: practiceId } : undefined,
       })
       .then((r) => r.data),
+
+  // Phase 2: Portfolio, Engagements & Owner Governance
+  listClientPortfolio: (params?: { search?: string; entity_type?: string; practice_id?: string; page?: number; page_size?: number }) =>
+    api.get<CAClientPortfolioResponse>('/api/v1/ca/clients/', { params }).then((r) => r.data),
+  listEngagements: (statusFilter?: string) =>
+    api
+      .get<CAClientEngagement[]>('/api/v1/ca/engagements/', {
+        params: statusFilter ? { status: statusFilter } : undefined,
+      })
+      .then((r) => r.data),
+  requestEngagement: (payload: Record<string, unknown>) =>
+    api.post<CAClientEngagement & { invitation_token?: string }>('/api/v1/ca/engagements/', payload).then((r) => r.data),
+  getEngagementDetail: (engagementId: string) =>
+    api.get<CAClientEngagement & { audit_logs?: any[] }>(`/api/v1/ca/engagements/${engagementId}/`).then((r) => r.data),
+
+  ownerListEngagements: () => api.get<CAClientEngagement[]>('/api/v1/ca/owner/engagements/').then((r) => r.data),
+  ownerRespondEngagement: (
+    engagementId: string,
+    payload: { accept: boolean; scope_overrides?: Partial<CAEngagementScope>; reason?: string }
+  ) => api.post<CAClientEngagement>(`/api/v1/ca/owner/engagements/${engagementId}/respond/`, payload).then((r) => r.data),
+  ownerUpdateScope: (engagementId: string, payload: Partial<CAEngagementScope>) =>
+    api.patch<CAEngagementScope>(`/api/v1/ca/owner/engagements/${engagementId}/scope/`, payload).then((r) => r.data),
+  ownerChangeStatus: (engagementId: string, payload: { status: 'SUSPENDED' | 'ACTIVE' | 'REVOKED'; reason?: string }) =>
+    api.post<CAClientEngagement>(`/api/v1/ca/owner/engagements/${engagementId}/status/`, payload).then((r) => r.data),
+  ownerRespondAssignment: (engagementId: string, assignmentId: string, approve: boolean) =>
+    api
+      .post<CAEngagementAssignment>(`/api/v1/ca/owner/engagements/${engagementId}/assignments/${assignmentId}/respond/`, { approve })
+      .then((r) => r.data),
+
+  // Phase 2: Delegated Read-Only Client Workspace Data
+  getClientOverview: (engagementId: string) =>
+    api.get<any>(`/api/v1/ca/clients/${engagementId}/overview/`).then((r) => r.data),
+  getClientLedgers: (engagementId: string, search?: string) =>
+    api.get<any>(`/api/v1/ca/clients/${engagementId}/ledgers/`, { params: search ? { search } : undefined }).then((r) => r.data),
+  getClientTrialBalance: (engagementId: string, financialYear?: string) =>
+    api
+      .get<any>(`/api/v1/ca/clients/${engagementId}/trial-balance/`, {
+        params: financialYear ? { financial_year: financialYear } : undefined,
+      })
+      .then((r) => r.data),
+  getClientFinancialStatements: (engagementId: string, financialYear?: string) =>
+    api
+      .get<any>(`/api/v1/ca/clients/${engagementId}/financial-statements/`, {
+        params: financialYear ? { financial_year: financialYear } : undefined,
+      })
+      .then((r) => r.data),
+  getClientVouchers: (engagementId: string, params?: { search?: string; voucher_type?: string; page?: number }) =>
+    api.get<any>(`/api/v1/ca/clients/${engagementId}/vouchers/`, { params }).then((r) => r.data),
+  getClientInventory: (engagementId: string) =>
+    api.get<any>(`/api/v1/ca/clients/${engagementId}/inventory/`).then((r) => r.data),
+  getClientBanking: (engagementId: string) =>
+    api.get<any>(`/api/v1/ca/clients/${engagementId}/banking/`).then((r) => r.data),
+  getClientGST: (engagementId: string) =>
+    api.get<any>(`/api/v1/ca/clients/${engagementId}/gst/`).then((r) => r.data),
+  getClientDocuments: (engagementId: string) =>
+    api.get<any>(`/api/v1/ca/clients/${engagementId}/documents/`).then((r) => r.data),
 };

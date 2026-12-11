@@ -18,6 +18,31 @@ from apps.ca_practice.views import (
     CAWorkspaceContextAPIView,
     CAWorkspacePreferenceAPIView,
 )
+from apps.ca_practice.engagement_views import (
+    CAClientPortfolioAPIView,
+    CAEngagementAssignmentAPIView,
+    CAEngagementAssignmentDeleteAPIView,
+    CAEngagementDetailAPIView,
+    CAEngagementListCreateAPIView,
+    OwnerCAEngagementAssignmentRespondAPIView,
+    OwnerCAEngagementListAPIView,
+    OwnerCAEngagementRespondAPIView,
+    OwnerCAEngagementScopeAPIView,
+    OwnerCAEngagementStatusAPIView,
+)
+from apps.ca_practice.delegated_views import (
+    CAClientBankingAPIView,
+    CAClientDocumentDownloadAPIView,
+    CAClientDocumentsAPIView,
+    CAClientFinancialStatementsAPIView,
+    CAClientGSTAPIView,
+    CAClientInventoryAPIView,
+    CAClientLedgersAPIView,
+    CAClientOverviewAPIView,
+    CAClientTrialBalanceAPIView,
+    CAClientVoucherDetailAPIView,
+    CAClientVouchersAPIView,
+)
 
 urlpatterns = [
     path('context/', CAWorkspaceContextAPIView.as_view(), name='ca_context'),
@@ -36,4 +61,29 @@ urlpatterns = [
     path('invitations/<uuid:invitation_id>/respond/', CAInvitationRespondAPIView.as_view(), name='ca_invitation_respond'),
     path('preferences/', CAWorkspacePreferenceAPIView.as_view(), name='ca_preferences'),
     path('activity-logs/', CAActivityLogListAPIView.as_view(), name='ca_activity_logs'),
+
+    # Phase 2: Client Portfolio, Engagements & Owner Governance
+    path('clients/', CAClientPortfolioAPIView.as_view(), name='ca_clients_portfolio'),
+    path('engagements/', CAEngagementListCreateAPIView.as_view(), name='ca_engagements'),
+    path('engagements/<uuid:engagement_id>/', CAEngagementDetailAPIView.as_view(), name='ca_engagement_detail'),
+    path('engagements/<uuid:engagement_id>/assignments/', CAEngagementAssignmentAPIView.as_view(), name='ca_engagement_assignments'),
+    path('engagements/<uuid:engagement_id>/assignments/<uuid:assignment_id>/', CAEngagementAssignmentDeleteAPIView.as_view(), name='ca_engagement_assignment_delete'),
+    path('owner/engagements/', OwnerCAEngagementListAPIView.as_view(), name='owner_ca_engagements'),
+    path('owner/engagements/<uuid:engagement_id>/respond/', OwnerCAEngagementRespondAPIView.as_view(), name='owner_ca_engagement_respond'),
+    path('owner/engagements/<uuid:engagement_id>/scope/', OwnerCAEngagementScopeAPIView.as_view(), name='owner_ca_engagement_scope'),
+    path('owner/engagements/<uuid:engagement_id>/status/', OwnerCAEngagementStatusAPIView.as_view(), name='owner_ca_engagement_status'),
+    path('owner/engagements/<uuid:engagement_id>/assignments/<uuid:assignment_id>/respond/', OwnerCAEngagementAssignmentRespondAPIView.as_view(), name='owner_ca_engagement_assignment_respond'),
+
+    # Phase 2: Delegated Read-Only Client Workspace Data
+    path('clients/<uuid:engagement_id>/overview/', CAClientOverviewAPIView.as_view(), name='ca_client_overview'),
+    path('clients/<uuid:engagement_id>/ledgers/', CAClientLedgersAPIView.as_view(), name='ca_client_ledgers'),
+    path('clients/<uuid:engagement_id>/trial-balance/', CAClientTrialBalanceAPIView.as_view(), name='ca_client_trial_balance'),
+    path('clients/<uuid:engagement_id>/financial-statements/', CAClientFinancialStatementsAPIView.as_view(), name='ca_client_financial_statements'),
+    path('clients/<uuid:engagement_id>/vouchers/', CAClientVouchersAPIView.as_view(), name='ca_client_vouchers'),
+    path('clients/<uuid:engagement_id>/vouchers/<uuid:voucher_id>/', CAClientVoucherDetailAPIView.as_view(), name='ca_client_voucher_detail'),
+    path('clients/<uuid:engagement_id>/inventory/', CAClientInventoryAPIView.as_view(), name='ca_client_inventory'),
+    path('clients/<uuid:engagement_id>/banking/', CAClientBankingAPIView.as_view(), name='ca_client_banking'),
+    path('clients/<uuid:engagement_id>/gst/', CAClientGSTAPIView.as_view(), name='ca_client_gst'),
+    path('clients/<uuid:engagement_id>/documents/', CAClientDocumentsAPIView.as_view(), name='ca_client_documents'),
+    path('clients/<uuid:engagement_id>/documents/<uuid:voucher_id>/download/', CAClientDocumentDownloadAPIView.as_view(), name='ca_client_document_download'),
 ]
