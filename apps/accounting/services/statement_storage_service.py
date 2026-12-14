@@ -5,6 +5,7 @@ import re
 from typing import Any, Dict, Optional, Tuple
 
 import boto3
+from botocore.config import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
 from django.utils import timezone
@@ -90,8 +91,16 @@ class StatementStorageService:
 
     @staticmethod
     def _get_s3_client():
+        boto_cfg = BotoConfig(
+            signature_version="s3v4",
+            connect_timeout=10,
+            read_timeout=30,
+            retries={"max_attempts": 3, "mode": "standard"},
+            s3={"addressing_style": getattr(settings, "STATEMENT_RECON_S3_ADDRESSING_STYLE", "auto") or "auto"},
+        )
         kwargs: Dict[str, Any] = {
             "region_name": getattr(settings, "AWS_S3_REGION_NAME", "ap-south-1") or "ap-south-1",
+            "config": boto_cfg,
         }
         ak = getattr(settings, "AWS_ACCESS_KEY_ID", None)
         sk = getattr(settings, "AWS_SECRET_ACCESS_KEY", None)
@@ -143,13 +152,16 @@ class StatementStorageService:
                 if not bucket:
                     raise StatementStorageUnavailableError("Missing S3 bucket configuration.")
                 client = cls._get_s3_client()
-                client.put_object(
-                    Bucket=bucket,
-                    Key=key,
-                    Body=raw_bytes,
-                    ServerSideEncryption="AES256",
-                    Metadata={"company_id": str(company_id), "batch_id": str(batch_id), "sha256": expected_hash},
-                )
+                put_kwargs: Dict[str, Any] = {
+                    "Bucket": bucket,
+                    "Key": key,
+                    "Body": raw_bytes,
+                    "Metadata": {"company_id": str(company_id), "batch_id": str(batch_id), "sha256": expected_hash},
+                }
+                sse = getattr(settings, "STATEMENT_RECON_S3_SSE", "AES256")
+                if sse and str(sse).strip().lower() not in ("none", "off", "false", ""):
+                    put_kwargs["ServerSideEncryption"] = str(sse).strip()
+                client.put_object(**put_kwargs)
                 # Verify destination bytes checksum immediately after upload
                 obj = client.get_object(Bucket=bucket, Key=key)
                 dest_bytes = obj["Body"].read()
@@ -170,7 +182,7 @@ class StatementStorageService:
                     fh.write(raw_bytes)
                 with open(abs_path, "rb") as fh:
                     dest_bytes = fh.read()
-        except (BotoCoreError, ClientError, OSError) as exc:
+        except (BotoCoreError, ClientError, OSError, ValueError) as exc:
             logger.error("Statement upload storage failure (backend=%s company_id=%s batch_id=%s): %s", backend, company_id, batch_id, exc)
             raise StatementStorageUnavailableError(f"Statement storage backend unavailable: {exc}") from exc
 
@@ -222,7 +234,7 @@ class StatementStorageService:
             if code in ("NoSuchKey", "404", "NotFound"):
                 raise StatementStorageNotFoundError("Stored file not found in object storage.") from exc
             raise StatementStorageUnavailableError(f"Object storage read failure: {exc}") from exc
-        except (BotoCoreError, OSError) as exc:
+        except (BotoCoreError, OSError, ValueError) as exc:
             raise StatementStorageUnavailableError(f"Storage read failure: {exc}") from exc
 
     @classmethod

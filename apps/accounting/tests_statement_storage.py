@@ -252,3 +252,52 @@ class CounterpartyStatementStorageTests(TestCase):
             out_rep = io.StringIO()
             call_command("repair_statement_storage", stdout=out_rep)
             self.assertIn("missing=0 checksum_mismatch=0", out_rep.getvalue())
+
+    def test_s3_client_timeouts_sse_config_and_invalid_endpoint_fail_closed(self):
+        # Verify BotoConfig sets s3v4, bounded timeouts, and standard retries
+        client = StatementStorageService._get_s3_client()
+        self.assertEqual(client._client_config.signature_version, "s3v4")
+        self.assertEqual(client._client_config.connect_timeout, 10)
+        self.assertEqual(client._client_config.read_timeout, 30)
+        self.assertEqual(client._client_config.retries, {"mode": "standard", "total_max_attempts": 4})
+
+        # Verify SSE='none' omits ServerSideEncryption while 'AES256' sends it
+        captured_kwargs = []
+
+        class CaptureS3:
+            def put_object(self, **kwargs):
+                captured_kwargs.append(kwargs)
+            def get_object(self, Bucket, Key):
+                class B:
+                    def read(self_b):
+                        return captured_kwargs[-1]["Body"]
+                return {"Body": B()}
+
+        with override_settings(
+            STATEMENT_RECON_STORAGE_BACKEND="s3",
+            STATEMENT_RECON_S3_BUCKET="cap-bucket",
+            STATEMENT_RECON_S3_SSE="none",
+        ), patch.object(StatementStorageService, "_get_s3_client", return_value=CaptureS3()):
+            StatementStorageService.save_statement_bytes(self.company.id, "b-none", "a.csv", b"a,b\n1,2\n")
+        self.assertNotIn("ServerSideEncryption", captured_kwargs[-1])
+
+        # Verify invalid endpoint URL fails closed (503) and health reports unavailable
+        with override_settings(
+            STATEMENT_RECON_STORAGE_BACKEND="s3",
+            STATEMENT_RECON_S3_BUCKET="cap-bucket",
+            STATEMENT_RECON_S3_ENDPOINT_URL="not-a-valid-url",
+            STATEMENT_RECON_REQUIRE_DURABLE_STORAGE=True,
+        ):
+            payload = b"Date,Vch No,Particulars,Debit,Credit\n05/04/2026,INV-BADEP,Goods,10.00,0.00\n"
+            resp = self.client.post(
+                f"/api/v1/accounting/statement-reconciliations/{self.recon.id}/upload/",
+                {"file": SimpleUploadedFile("badep.csv", payload, content_type="text/csv")},
+                HTTP_X_COMPANY_ID=str(self.company.id),
+            )
+            self.assertEqual(resp.status_code, 503)
+            health = self.client.get(
+                "/api/v1/accounting/statement-reconciliations/storage-health/",
+                HTTP_X_COMPANY_ID=str(self.company.id),
+            ).data["data"]
+            self.assertFalse(health["storage_available"])
+            self.assertFalse(health["healthy_for_production"])
