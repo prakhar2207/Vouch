@@ -6,6 +6,7 @@
 
 export const SENSITIVE_CACHE_NAMES = [
   "srilekh-pages-cache",
+  "srilekh-pages-cache-v2",
   "pages",
   "pages-rsc",
   "pages-rsc-prefetch",
@@ -70,7 +71,7 @@ export function shouldPurgeCacheOnActivate(cacheName: string): boolean {
   if (LEGACY_CACHE_PREFIXES.some((prefix) => cacheName.includes(prefix))) {
     return true;
   }
-  if (cacheName === "srilekh-static-icons") {
+  if (cacheName === "srilekh-static-icons" || cacheName === "srilekh-pages-cache") {
     return true;
   }
   // Remove legacy unsafe caches from older Service Worker versions

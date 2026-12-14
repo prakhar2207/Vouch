@@ -54,8 +54,8 @@ const accountingCustomCaching: RuntimeCaching[] = [
       return request.mode === "navigate" || request.destination === "document";
     },
     handler: new NetworkFirst({
-      cacheName: "srilekh-pages-cache",
-      networkTimeoutSeconds: 2,
+      cacheName: "srilekh-pages-cache-v2",
+      networkTimeoutSeconds: 5,
       plugins: [
         new ExpirationPlugin({
           maxEntries: 20,
@@ -179,7 +179,7 @@ try {
 // Precache offline page on install
 self.addEventListener("install", (event: ExtendableEvent) => {
   event.waitUntil(
-    caches.open("srilekh-pages-cache").then((cache) => cache.add("/~offline").catch(() => {}))
+    caches.open("srilekh-pages-cache-v2").then((cache) => cache.add("/~offline").catch(() => {}))
   );
 });
 

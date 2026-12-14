@@ -6,14 +6,11 @@ const withSerwist = withSerwistInit({
   swSrc: "src/app/sw.ts",
   swDest: "public/sw.js",
   additionalPrecacheEntries: [
-    { url: "/~offline", revision: "v2" },
-    { url: "/dashboard", revision: "v2" },
-    { url: "/sales", revision: "v2" },
-    { url: "/sales/new", revision: "v2" },
-    { url: "/ledgers", revision: "v2" },
-    { url: "/parties", revision: "v2" },
-    { url: "/inventory", revision: "v2" },
-    { url: "/login", revision: "v2" },
+    // Only precache the dedicated offline fallback shell.
+    // Never precache dynamic App Router pages (/dashboard, /sales, etc.) with a static
+    // revision, because their HTML embeds deploy-specific /_next/static/* chunk hashes
+    // that return 404 text/plain after a new deployment.
+    { url: "/~offline", revision: "v3" },
   ],
   disable: process.env.NODE_ENV === "development",
 });
