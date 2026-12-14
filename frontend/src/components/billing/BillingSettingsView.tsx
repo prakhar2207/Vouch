@@ -889,7 +889,7 @@ export function BillingSettingsView() {
                   checked={!cancelAtCycleEnd}
                   onChange={() => setCancelAtCycleEnd(false)}
                 />
-                <span>Cancel immediately (stops renewals &amp; ends access now)</span>
+                <span>Cancel immediately (stops auto-renewal now; paid period remains active until cycle end unless refunded)</span>
               </label>
             </div>
 

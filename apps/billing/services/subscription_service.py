@@ -25,6 +25,14 @@ from apps.billing.services.entitlement_service import EntitlementService
 logger = logging.getLogger(__name__)
 
 
+def _has_subscription_refund(sub: Subscription) -> bool:
+    """Returns True if a refund has been recorded for this subscription."""
+    meta = sub.metadata if isinstance(sub.metadata, dict) else {}
+    if meta.get("refunded") or meta.get("refund_id"):
+        return True
+    return PaymentTransaction.objects.filter(subscription=sub, status="refunded").exists()
+
+
 def _ts_to_dt(ts: Optional[Any]) -> Optional[datetime]:
     """Converts a Razorpay Unix epoch timestamp (seconds) into a timezone-aware UTC datetime."""
     if ts in (None, "", 0):
@@ -1090,9 +1098,16 @@ class SubscriptionService:
             sub.cancelled_at = now
             sub.next_billing_at = None
             sub.mandate_status = 'cancelled'
-            if not cancel_at_cycle_end:
-                sub.ended_at = _ts_to_dt(rzp_res.get("ended_at")) if isinstance(rzp_res, dict) else None
-                sub.ended_at = sub.ended_at or now
+            has_refund = _has_subscription_refund(sub)
+            if not cancel_at_cycle_end and has_refund:
+                ended = _ts_to_dt(rzp_res.get("ended_at")) if isinstance(rzp_res, dict) else None
+                sub.ended_at = ended or now
+            elif sub.current_period_end and sub.current_period_end > now and not has_refund:
+                # Prepaid period without a refund remains active until current_period_end
+                sub.ended_at = sub.current_period_end
+            elif not cancel_at_cycle_end:
+                ended = _ts_to_dt(rzp_res.get("ended_at")) if isinstance(rzp_res, dict) else None
+                sub.ended_at = ended or now
             elif isinstance(rzp_res, dict) and rzp_res.get("ended_at"):
                 sub.ended_at = _ts_to_dt(rzp_res.get("ended_at"))
             meta = dict(sub.metadata or {})
@@ -1113,9 +1128,13 @@ class SubscriptionService:
                 "cancel_at_cycle_end": sub.cancel_at_cycle_end,
                 "access_valid_until": (sub.ended_at or sub.current_period_end).isoformat(),
                 "message": (
-                    "Subscription cancelled at cycle end. Access remains active until the end of your paid period."
-                    if cancel_at_cycle_end
-                    else "Subscription cancelled immediately."
+                    "Subscription cancelled. Auto-renewal is stopped and paid access remains active until the end of your current billing period."
+                    if (sub.current_period_end and sub.current_period_end > now and not has_refund)
+                    else (
+                        "Subscription cancelled at cycle end. Access remains active until the end of your paid period."
+                        if cancel_at_cycle_end
+                        else "Subscription cancelled immediately."
+                    )
                 ),
             }
 
@@ -1403,7 +1422,9 @@ class SubscriptionService:
             sub.cancelled_at = sub.cancelled_at or now
             sub.next_billing_at = None
             ended = _ts_to_dt(rzp_sub.get("ended_at"))
-            if ended:
+            if sub.current_period_end and sub.current_period_end > now and not _has_subscription_refund(sub):
+                sub.ended_at = sub.current_period_end
+            elif ended:
                 sub.ended_at = ended
         elif event_type == 'subscription.completed' or (not event_type and gw_status == 'completed'):
             sub.status = 'completed'
@@ -1685,6 +1706,15 @@ class SubscriptionService:
                             txn.status = 'refunded'
                             txn.save(update_fields=['status', 'updated_at'])
                             InvoiceService.mark_invoice_refunded(txn, refunded_amount_paise=refunded_amt)
+                            if txn.subscription_id:
+                                ref_sub = Subscription.objects.select_for_update().filter(id=txn.subscription_id).first()
+                                if ref_sub:
+                                    meta = dict(ref_sub.metadata or {})
+                                    meta["refunded"] = True
+                                    ref_sub.metadata = meta
+                                    if ref_sub.status == 'cancelled':
+                                        ref_sub.ended_at = timezone.now()
+                                    ref_sub.save(update_fields=['metadata', 'ended_at', 'updated_at'])
 
                 locked_event.processing_status = 'processed'
                 locked_event.error_message = ''

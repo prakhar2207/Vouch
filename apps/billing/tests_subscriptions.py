@@ -821,6 +821,102 @@ class PostgresInvoiceConcurrencyTransactionTests(TransactionTestCase):
         self.assertEqual(sorted(int(x.split("-")[-1]) for x in inv_nums), list(range(1, 9)))
         self.assertEqual(sorted(int(x.split("-")[-1]) for x in cn_nums), list(range(1, 9)))
 
+    def test_cancelled_unrefunded_subscription_preserves_ocr_quota_until_period_end(self):
+        """
+        Regression: A paid ₹69+GST (starter_monthly) subscription cancelled without a refund
+        must retain OCR & paid entitlements until current_period_end even when Razorpay sends
+        ended_at=now or cancel_at_cycle_end=False is used.
+        """
+        starter_mo = SubscriptionPlan.objects.get(id="starter_monthly")
+        period_end = timezone.now() + timedelta(days=25)
+        sub = Subscription.objects.create(
+            company=self.company,
+            user=self.user,
+            plan=starter_mo,
+            billing_interval="monthly",
+            subscription_mode="recurring",
+            razorpay_subscription_id="sub_starter_cancel_norefund",
+            status="active",
+            current_period_start=timezone.now() - timedelta(days=5),
+            current_period_end=period_end,
+        )
+        txn = PaymentTransaction.objects.create(
+            company=self.company,
+            user=self.user,
+            subscription=sub,
+            transaction_number="PAY-STARTER-001",
+            transaction_type="subscription_auth",
+            razorpay_subscription_id="sub_starter_cancel_norefund",
+            razorpay_payment_id="pay_starter_norefund_1",
+            amount_paise=8142,
+            status="captured",
+            signature_verified=True,
+        )
+
+        # 1. Immediate cancel via API without refund preserves paid access & OCR quota
+        with patch(
+            "apps.billing.services.razorpay_service.RazorpayService.cancel_subscription",
+            return_value={
+                "id": "sub_starter_cancel_norefund",
+                "status": "cancelled",
+                "ended_at": int(timezone.now().timestamp()),
+            },
+        ):
+            res = self.client.post(
+                reverse("billing-subscription-cancel"),
+                {"company_id": str(self.company.id), "cancel_at_cycle_end": False},
+                format="json",
+            )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, "cancelled")
+        self.assertGreaterEqual(sub.ended_at, period_end - timedelta(seconds=2))
+
+        ent = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertTrue(ent["has_paid_access"])
+        self.assertEqual(ent["access_state"], "cancelled_prepaid")
+        self.assertEqual(ent["limits"]["ocr_fast_daily"], 5)
+
+        # 2. Razorpay subscription.cancelled webhook with ended_at=now must not revoke unrefunded period
+        self._post_webhook(
+            {
+                "event": "subscription.cancelled",
+                "payload": {
+                    "subscription": {
+                        "entity": {
+                            "id": "sub_starter_cancel_norefund",
+                            "status": "cancelled",
+                            "ended_at": int(timezone.now().timestamp()),
+                        }
+                    }
+                },
+            },
+            "evt_cancel_norefund_1",
+        )
+        ent_after_wh = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertTrue(ent_after_wh["has_paid_access"])
+        self.assertEqual(ent_after_wh["limits"]["ocr_fast_daily"], 5)
+
+        # 3. Once a refund.processed webhook arrives, paid access ends immediately
+        self._post_webhook(
+            {
+                "event": "refund.processed",
+                "payload": {
+                    "refund": {
+                        "entity": {
+                            "id": "rfnd_starter_1",
+                            "payment_id": txn.razorpay_payment_id,
+                            "amount": 8142,
+                        }
+                    }
+                },
+            },
+            "evt_refund_starter_1",
+        )
+        ent_after_refund = EntitlementService.get_company_entitlements(self.company.id)
+        self.assertFalse(ent_after_refund["has_paid_access"])
+        self.assertEqual(ent_after_refund["limits"]["ocr_fast_daily"], 0)
+
 
 class FreeTrialAutopaySubscriptionTests(TestCase):
     """Verify free trial options and trial activation only after Autopay authorization."""
