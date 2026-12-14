@@ -985,7 +985,7 @@ class StatementDiscrepancyResolveAPIView(APIView):
         if recon.status == "FINALIZED":
             return Response({"success": False, "error": "Reconciliation is finalized."}, status=400)
 
-        disc = StatementDiscrepancy.objects.select_for_update().filter(id=disc_id, reconciliation=recon, company=company).select_related("external_line", "internal_line").first()
+        disc = StatementDiscrepancy.objects.select_for_update().filter(id=disc_id, reconciliation=recon, company=company).first()
         if not disc:
             return Response({"success": False, "error": "Discrepancy not found."}, status=404)
 
