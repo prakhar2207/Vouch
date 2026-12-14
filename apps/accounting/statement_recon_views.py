@@ -55,13 +55,18 @@ def _log_audit(recon: StatementReconciliation, company, actor, action: str, deta
         action=action,
         details=details or {},
     )
+    audit_action = (
+        "CREATE" if action in ("CREATED", "REOPENED_NEW_VERSION")
+        else ("IMPORT" if action == "FILE_UPLOADED"
+              else ("RESOLVE" if action.startswith("DISCREPANCY_") else "RECONCILE"))
+    )
     AuditService.log_action(
         company=company,
         user=actor,
-        action=f"STMT_RECON_{action}",
+        action=audit_action,
         model_name="StatementReconciliation",
         record_id=recon.id,
-        changes=details or {},
+        changes={"recon_action": action, **(details or {})},
     )
 
 
