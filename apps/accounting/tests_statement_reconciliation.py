@@ -565,10 +565,12 @@ class CounterpartyStatementEndToEndTests(TestCase):
             403,
         )
 
-        # 5. Path traversal attempt in storage_path blocked
+        # 5. Path traversal attempt in storage_key/storage_path blocked
         orig_path = batch.storage_path
+        orig_key = batch.storage_key
+        batch.storage_key = "../../config/settings.py"
         batch.storage_path = "../../config/settings.py"
-        batch.save(update_fields=["storage_path"])
+        batch.save(update_fields=["storage_key", "storage_path"])
         self.assertEqual(
             self.client.get(
                 f"/api/v1/accounting/statement-reconciliations/{recon_id}/source-file/{batch_id}/",
@@ -578,8 +580,9 @@ class CounterpartyStatementEndToEndTests(TestCase):
         )
 
         # 6. Deleted/unavailable file on disk returns 404 gracefully
+        batch.storage_key = orig_key
         batch.storage_path = orig_path
-        batch.save(update_fields=["storage_path"])
+        batch.save(update_fields=["storage_key", "storage_path"])
         abs_file = os.path.join(settings.MEDIA_ROOT, orig_path)
         if os.path.exists(abs_file):
             os.remove(abs_file)

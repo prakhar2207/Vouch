@@ -25,6 +25,12 @@ from apps.accounting.services.statement_parser_service import (
     parse_statement_date,
 )
 from apps.accounting.services.statement_perspective_service import StatementPerspectiveService
+from apps.accounting.services.statement_storage_service import (
+    StatementStorageCorruptionError,
+    StatementStorageNotFoundError,
+    StatementStorageService,
+    StatementStorageUnavailableError,
+)
 from apps.accounting.services.upload_security import UploadValidationError
 from apps.accounting.statement_recon_models import (
     InternalStatementSnapshot,
@@ -493,6 +499,10 @@ class StatementUploadAPIView(APIView):
             )
         except UploadValidationError as exc:
             return Response({"success": False, "error": str(exc)}, status=400)
+        except StatementStorageUnavailableError as exc:
+            return Response({"success": False, "error": str(exc)}, status=503)
+        except StatementStorageCorruptionError as exc:
+            return Response({"success": False, "error": str(exc)}, status=500)
 
         dup_exists = StatementImportBatch.objects.filter(
             company=company,
@@ -503,27 +513,35 @@ class StatementUploadAPIView(APIView):
         if dup_exists:
             warnings.insert(0, "Duplicate upload detected: this exact file was previously imported for this counterparty.")
 
-        batch = StatementImportBatch.objects.create(
-            id=batch_id,
-            reconciliation=recon,
-            company=company,
-            original_filename=stored["original_filename"],
-            file_type=stored["file_type"],
-            file_size=stored["file_size"],
-            file_hash=stored["file_hash"],
-            storage_path=stored["storage_path"],
-            import_status="PARSED" if extracted["rows"] else "UPLOADED",
-            parsing_status=extracted["parsing_status"],
-            parser_version=PARSER_VERSION,
-            worksheet_name=extracted["worksheet_name"],
-            available_worksheets=extracted["available_worksheets"],
-            raw_headers=extracted["headers"],
-            raw_rows_preview=extracted["rows"][:200],
-            column_mapping=extracted["column_mapping"],
-            duplicate_file_warning=dup_exists,
-            parsing_warnings=warnings,
-            imported_by=request.user,
-        )
+        try:
+            batch = StatementImportBatch.objects.create(
+                id=batch_id,
+                reconciliation=recon,
+                company=company,
+                original_filename=stored["original_filename"],
+                file_type=stored["file_type"],
+                content_type=stored.get("content_type", ""),
+                file_size=stored["file_size"],
+                file_hash=stored["file_hash"],
+                storage_backend=stored["storage_backend"],
+                storage_key=stored["storage_key"],
+                storage_path=stored["storage_path"],
+                file_availability="AVAILABLE",
+                import_status="PARSED" if extracted["rows"] else "UPLOADED",
+                parsing_status=extracted["parsing_status"],
+                parser_version=PARSER_VERSION,
+                worksheet_name=extracted["worksheet_name"],
+                available_worksheets=extracted["available_worksheets"],
+                raw_headers=extracted["headers"],
+                raw_rows_preview=extracted["rows"][:200],
+                column_mapping=extracted["column_mapping"],
+                duplicate_file_warning=dup_exists,
+                parsing_warnings=warnings,
+                imported_by=request.user,
+            )
+        except Exception:
+            StatementStorageService.delete_object_best_effort(stored["storage_backend"], stored["storage_key"])
+            raise
 
         # Auto-populate StatementLine rows using detected mapping so user can review/edit immediately
         lines_data, norm_warnings, det_op, det_cl = StatementParserService.build_normalized_lines(
@@ -649,10 +667,13 @@ class StatementMapColumnsAPIView(APIView):
             if not batch:
                 return Response({"success": False, "error": "Import batch not found."}, status=404)
             col_map = data["column_mapping"]
-            abs_path = os.path.join(settings.MEDIA_ROOT, batch.storage_path) if batch.storage_path else ""
-            if abs_path and os.path.exists(abs_path):
-                with open(abs_path, "rb") as fh:
-                    raw_bytes = fh.read()
+            raw_bytes = None
+            if batch.storage_key or batch.storage_path:
+                try:
+                    raw_bytes = StatementStorageService.read_and_verify_statement_bytes(batch)
+                except (StatementStorageNotFoundError, StatementStorageCorruptionError, StatementStorageUnavailableError):
+                    raw_bytes = None
+            if raw_bytes is not None:
                 extracted = StatementParserService.extract_tabular_data(
                     raw_bytes, batch.file_type, worksheet_name=data.get("worksheet_name", batch.worksheet_name)
                 )
@@ -1174,21 +1195,35 @@ class StatementSourceFileDownloadAPIView(APIView):
         if err:
             return err
         batch = StatementImportBatch.objects.filter(id=batch_id, reconciliation=recon, company=company).first()
-        if not batch or not batch.storage_path:
+        if not batch or not (batch.storage_key or batch.storage_path):
             return Response({"success": False, "error": "Source file not found."}, status=404)
-        abs_path = os.path.abspath(os.path.join(settings.MEDIA_ROOT, batch.storage_path))
-        media_root = os.path.abspath(settings.MEDIA_ROOT)
-        if not abs_path.startswith(media_root) or not os.path.exists(abs_path):
+        try:
+            data = StatementStorageService.read_and_verify_statement_bytes(batch)
+        except StatementStorageNotFoundError:
             return Response({"success": False, "error": "Source file unavailable."}, status=404)
-        with open(abs_path, "rb") as fh:
-            data = fh.read()
-        _log_audit(recon, company, request.user, "SOURCE_FILE_DOWNLOADED", {"batch_id": str(batch.id)})
-        resp = HttpResponse(data, content_type="application/octet-stream")
+        except StatementStorageCorruptionError:
+            return Response({"success": False, "error": "Source file integrity check failed (checksum mismatch)."}, status=409)
+        except StatementStorageUnavailableError as exc:
+            return Response({"success": False, "error": str(exc)}, status=503)
+
+        _log_audit(recon, company, request.user, "SOURCE_FILE_DOWNLOADED", {"batch_id": str(batch.id), "backend": batch.storage_backend})
+        resp = HttpResponse(data, content_type=batch.content_type or "application/octet-stream")
         safe_fn = "".join(c for c in batch.original_filename if c.isalnum() or c in (".", "_", "-", " ")).strip() or "statement"
         resp["Content-Disposition"] = f'attachment; filename="{safe_fn}"'
         resp["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
         resp["Pragma"] = "no-cache"
         return resp
+
+
+class StatementStorageHealthAPIView(APIView):
+    permission_classes = [IsAuthenticated, IsCompanyMember]
+
+    def get(self, request):
+        company = get_authorized_company(request)
+        if not company:
+            return Response({"success": False, "error": "Unauthorized company."}, status=403)
+        health = StatementStorageService.check_storage_health(company=company)
+        return Response({"success": True, "data": health})
 
 
 class StatementMappingTemplateListAPIView(APIView):

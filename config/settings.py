@@ -347,6 +347,20 @@ AWS_ACCESS_KEY_ID = env('AWS_ACCESS_KEY_ID', default=None)
 AWS_SECRET_ACCESS_KEY = env('AWS_SECRET_ACCESS_KEY', default=None)
 AWS_S3_REGION_NAME = env('AWS_S3_REGION_NAME', default='ap-south-1')
 
+# Counterparty Statement Reconciliation Durable Private Storage
+STATEMENT_RECON_S3_BUCKET = env('STATEMENT_RECON_S3_BUCKET', default=AWS_STORAGE_BUCKET_NAME)
+STATEMENT_RECON_S3_ENDPOINT_URL = env('STATEMENT_RECON_S3_ENDPOINT_URL', default=None)
+STATEMENT_RECON_S3_PREFIX = env('STATEMENT_RECON_S3_PREFIX', default='private/statement_reconciliations')
+STATEMENT_RECON_STORAGE_ROOT = env('STATEMENT_RECON_STORAGE_ROOT', default='')
+STATEMENT_RECON_STORAGE_BACKEND = env(
+    'STATEMENT_RECON_STORAGE_BACKEND',
+    default=('s3' if STATEMENT_RECON_S3_BUCKET else ('disk' if STATEMENT_RECON_STORAGE_ROOT else 'local')),
+)
+STATEMENT_RECON_REQUIRE_DURABLE_STORAGE = env.bool(
+    'STATEMENT_RECON_REQUIRE_DURABLE_STORAGE',
+    default=(ENVIRONMENT == 'production' and 'test' not in sys.argv),
+)
+
 from datetime import timedelta
 
 SUPERADMIN_EMAILS = env.list('SUPERADMIN_EMAILS', default=['prakharssa@gmail.com'])

@@ -242,22 +242,25 @@ class StatementParserService:
         else:
             raise UploadValidationError(f"Unsupported file format '{ext}'.")
 
-        file_hash = hashlib.sha256(raw_bytes).hexdigest()
-        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(filename))[:120]
-        rel_dir = os.path.join("statement_reconciliations", str(company_id), str(batch_id))
-        abs_dir = os.path.join(settings.MEDIA_ROOT, rel_dir)
-        os.makedirs(abs_dir, exist_ok=True)
-        rel_path = os.path.join(rel_dir, safe_name)
-        abs_path = os.path.join(settings.MEDIA_ROOT, rel_path)
-        with open(abs_path, "wb") as fh:
-            fh.write(raw_bytes)
+        from apps.accounting.services.statement_storage_service import StatementStorageService
+
+        stored_meta = StatementStorageService.save_statement_bytes(
+            company_id=company_id,
+            batch_id=batch_id,
+            filename=filename,
+            raw_bytes=raw_bytes,
+        )
+        content_type = (getattr(uploaded_file, "content_type", "") or "").split(";")[0].strip()[:120]
 
         return {
             "original_filename": os.path.basename(filename)[:255],
             "file_type": file_type,
-            "file_size": len(raw_bytes),
-            "file_hash": file_hash,
-            "storage_path": rel_path,
+            "content_type": content_type,
+            "file_size": stored_meta["file_size"],
+            "file_hash": stored_meta["file_hash"],
+            "storage_backend": stored_meta["storage_backend"],
+            "storage_key": stored_meta["storage_key"],
+            "storage_path": stored_meta["storage_path"],
             "raw_bytes": raw_bytes,
         }
 

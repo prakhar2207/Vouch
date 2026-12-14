@@ -146,9 +146,16 @@ class StatementImportBatch(models.Model):
 
     original_filename = models.CharField(max_length=255)
     file_type = models.CharField(max_length=20, choices=FILE_TYPE_CHOICES)
+    content_type = models.CharField(max_length=120, blank=True, default='')
     file_size = models.PositiveIntegerField(default=0)
     file_hash = models.CharField(max_length=64, db_index=True)
+    storage_backend = models.CharField(max_length=30, default='LOCAL_EPHEMERAL', db_index=True)
+    storage_key = models.CharField(max_length=500, blank=True, default='')
     storage_path = models.CharField(max_length=500, blank=True, default='')
+    file_availability = models.CharField(max_length=25, default='AVAILABLE', db_index=True)
+    migrated_from_backend = models.CharField(max_length=30, blank=True, default='')
+    migrated_at = models.DateTimeField(null=True, blank=True)
+    last_verified_at = models.DateTimeField(null=True, blank=True)
 
     import_status = models.CharField(max_length=20, choices=IMPORT_STATUS_CHOICES, default='UPLOADED')
     parsing_status = models.CharField(max_length=20, choices=PARSING_STATUS_CHOICES, default='PENDING')

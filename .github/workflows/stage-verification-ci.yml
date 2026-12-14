@@ -337,4 +337,5 @@ jobs:
           python manage.py test \
             apps.accounting.tests_statement_reconciliation \
             apps.accounting.tests_statement_reconciliation_pg_concurrency \
+            apps.accounting.tests_statement_storage \
             --verbosity=2
