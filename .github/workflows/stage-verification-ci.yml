@@ -314,6 +314,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Provision Ephemeral Test GST Encryption Key
+        run: |
+          EPHEMERAL_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          echo "::add-mask::$EPHEMERAL_KEY"
+          echo "GST_ENCRYPTION_KEY=$EPHEMERAL_KEY" >> $GITHUB_ENV
+
       - name: Run Statement Reconciliation & PostgreSQL Concurrency Suite (PG18)
         env:
           ENVIRONMENT: staging
