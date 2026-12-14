@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import include, path
 from .views import (
     CreateSalesInvoiceAPIView, CreatePurchaseInvoiceAPIView, TrialBalanceAPIView, 
     ProfitAndLossReportAPIView, BalanceSheetReportAPIView,
@@ -154,5 +154,8 @@ urlpatterns = [
 
     # Statutory TDS Quarterly Audit & Form 26Q Summary
     path('tds/summary/', apps.accounting.period_views.TDSSummaryAPIView.as_view(), name='tds_summary'),
+
+    # Counterparty Statement Reconciliation Centre
+    path('statement-reconciliations/', include('apps.accounting.statement_recon_urls')),
 ]
 

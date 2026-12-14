@@ -656,6 +656,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       </div>
                     </Link>
                     <Link
+                      href="/reconciliation/statements"
+                      onClick={() => setIsMoreOpen(false)}
+                      className="flex items-center justify-between px-3 py-2 rounded-lg text-xs hover:bg-muted/70 transition-colors"
+                    >
+                      <div>
+                        <div className="font-semibold text-indigo-600 dark:text-indigo-400">Statement Reconciliation</div>
+                        <div className="text-[11px] text-muted-foreground">Supplier &amp; Customer statement matching</div>
+                      </div>
+                    </Link>
+                    <Link
                       href="/pay"
                       onClick={() => setIsMoreOpen(false)}
                       className="flex items-center justify-between px-3 py-2 rounded-lg text-xs hover:bg-muted/70 transition-colors"
