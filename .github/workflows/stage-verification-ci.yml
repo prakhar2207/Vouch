@@ -281,3 +281,54 @@ jobs:
           path: |
             frontend/android/app/build/outputs/apk/debug/*.apk
             frontend/android/app/build/outputs/bundle/release/*.aab
+
+  statement-reconciliation-pg18:
+    name: Counterparty Statement Reconciliation & Concurrency (PG18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: srilekh_recon_ci
+          POSTGRES_PASSWORD: srilekh_recon_ci_password
+          POSTGRES_DB: recon_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Statement Reconciliation & PostgreSQL Concurrency Suite (PG18)
+        env:
+          ENVIRONMENT: staging
+          DEBUG: 'False'
+          SECURE_SSL_REDIRECT: 'False'
+          SECRET_KEY: 'ci-recon-ephemeral-secret-key-not-production'
+          DATABASE_URL: 'postgresql://srilekh_recon_ci:srilekh_recon_ci_password@127.0.0.1:5432/recon_ci_test'
+          TESTING_DATABASE_URL: 'postgresql://srilekh_recon_ci:srilekh_recon_ci_password@127.0.0.1:5432/recon_ci_test'
+          DJANGO_SETTINGS_MODULE: config.settings_test_pg
+          REQUIRE_POSTGRES_CONCURRENCY_TESTS: '1'
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python -c "import django; django.setup(); from django.db import connection; print('ACTIVE_DB_VENDOR=' + connection.vendor); assert connection.vendor == 'postgresql'"
+          python manage.py test \
+            apps.accounting.tests_statement_reconciliation \
+            apps.accounting.tests_statement_reconciliation_pg_concurrency \
+            --verbosity=2

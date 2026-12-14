@@ -491,3 +491,102 @@ class CounterpartyStatementEndToEndTests(TestCase):
         after_entries = list(LedgerEntry.objects.filter(company=self.company).order_by("id").values_list("id", "debit_amount", "credit_amount"))
         self.assertEqual(before_vouchers, after_vouchers)
         self.assertEqual(before_entries, after_entries)
+
+    def test_file_privacy_removed_member_path_traversal_and_deleted_file(self):
+        import os
+        from django.conf import settings
+        from apps.accounting.statement_recon_models import StatementImportBatch
+
+        resp = self.client.post(
+            "/api/v1/accounting/statement-reconciliations/",
+            {
+                "reconciliation_type": "SUPPLIER",
+                "party_id": str(self.supplier.id),
+                "period_start": "2026-04-01",
+                "period_end": "2026-04-30",
+            },
+            format="json",
+            HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        recon_id = resp.data["data"]["id"]
+        payload = b"Date,Vch No,Particulars,Debit,Credit\n05/04/2026,INV-9,Goods,1000.00,0.00\n"
+        up = self.client.post(
+            f"/api/v1/accounting/statement-reconciliations/{recon_id}/upload/",
+            {"file": SimpleUploadedFile("private_stmt.csv", payload, content_type="text/csv")},
+            HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        batch_id = up.data["data"]["batch_id"]
+        batch = StatementImportBatch.objects.get(id=batch_id)
+        self.assertIn("statement_reconciliations", batch.storage_path)
+
+        # 1. Authorized member downloads exact original bytes with private Cache-Control
+        dl_ok = self.client.get(
+            f"/api/v1/accounting/statement-reconciliations/{recon_id}/source-file/{batch_id}/",
+            HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(dl_ok.status_code, 200)
+        self.assertEqual(dl_ok.content, payload)
+        self.assertIn("no-store", dl_ok["Cache-Control"])
+
+        # 2. Unauthenticated rejected
+        anon = APIClient()
+        self.assertEqual(
+            anon.get(f"/api/v1/accounting/statement-reconciliations/{recon_id}/source-file/{batch_id}/").status_code,
+            401,
+        )
+
+        # 3. Cross-tenant rejected
+        other_client = APIClient()
+        other_client.force_authenticate(self.other_user)
+        self.assertEqual(
+            other_client.get(
+                f"/api/v1/accounting/statement-reconciliations/{recon_id}/source-file/{batch_id}/",
+                HTTP_X_COMPANY_ID=str(self.company.id),
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            other_client.get(
+                f"/api/v1/accounting/statement-reconciliations/{recon_id}/source-file/{batch_id}/",
+                HTTP_X_COMPANY_ID=str(self.other_company.id),
+            ).status_code,
+            404,
+        )
+
+        # 4. Removed company member immediately loses access
+        UserCompany.objects.filter(user=self.viewer, company=self.company).delete()
+        removed_client = APIClient()
+        removed_client.force_authenticate(self.viewer)
+        self.assertEqual(
+            removed_client.get(
+                f"/api/v1/accounting/statement-reconciliations/{recon_id}/source-file/{batch_id}/",
+                HTTP_X_COMPANY_ID=str(self.company.id),
+            ).status_code,
+            403,
+        )
+
+        # 5. Path traversal attempt in storage_path blocked
+        orig_path = batch.storage_path
+        batch.storage_path = "../../config/settings.py"
+        batch.save(update_fields=["storage_path"])
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/accounting/statement-reconciliations/{recon_id}/source-file/{batch_id}/",
+                HTTP_X_COMPANY_ID=str(self.company.id),
+            ).status_code,
+            404,
+        )
+
+        # 6. Deleted/unavailable file on disk returns 404 gracefully
+        batch.storage_path = orig_path
+        batch.save(update_fields=["storage_path"])
+        abs_file = os.path.join(settings.MEDIA_ROOT, orig_path)
+        if os.path.exists(abs_file):
+            os.remove(abs_file)
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/accounting/statement-reconciliations/{recon_id}/source-file/{batch_id}/",
+                HTTP_X_COMPANY_ID=str(self.company.id),
+            ).status_code,
+            404,
+        )
