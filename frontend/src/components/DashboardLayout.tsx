@@ -221,6 +221,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const isGstActive = pathname.startsWith("/gst");
   const isMoreActive =
     pathname.startsWith("/banking") ||
+    pathname.startsWith("/reconciliation") ||
     pathname.startsWith("/ledgers") ||
     pathname.startsWith("/health") ||
     pathname.startsWith("/audit") ||
@@ -1446,6 +1447,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 }`}
               >
                 Banking
+              </Link>
+              <Link
+                href="/reconciliation/statements"
+                onClick={() => setIsMobileNavOpen(false)}
+                className={`flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition-colors ${
+                  pathname.startsWith("/reconciliation") ? "bg-muted font-semibold text-foreground" : "text-muted-foreground hover:bg-muted/60"
+                }`}
+              >
+                <span>Statement Reconciliation</span>
+                <span className="text-[9px] bg-indigo-500/10 text-indigo-500 font-bold px-1.5 py-0.5 rounded border border-indigo-500/30">NEW</span>
               </Link>
               <Link
                 href="/pay"
