@@ -366,3 +366,128 @@ class CounterpartyStatementEndToEndTests(TestCase):
             print(f"[PERF] rows={n} matched={summary['matched_groups']} elapsed={elapsed:.4f}s queries={len(ctx)}")
             self.assertEqual(summary["matched_groups"], n)
             self.assertLess(elapsed, 15.0)
+
+    def test_adversarial_overallocation_finalized_immutability_and_export_security(self):
+        # 1. Setup accounting truth snapshot
+        v_pur = self._post_voucher("PURCHASE", "PUR-ADV-1", datetime.date(2026, 4, 5), self.supplier, Decimal("10000.00"), self.purchase_ac, self.supplier, ext_inv="EXT-ADV-1")
+        v_pmt = self._post_voucher("PAYMENT", "PMT-ADV-1", datetime.date(2026, 4, 6), self.supplier, Decimal("10000.00"), self.supplier, self.bank_ac)
+        before_vouchers = list(Voucher.objects.filter(company=self.company).order_by("id").values_list("id", "status", "total_amount"))
+        before_entries = list(LedgerEntry.objects.filter(company=self.company).order_by("id").values_list("id", "debit_amount", "credit_amount"))
+
+        # Company name with XML/formula chars to test injection neutralization
+        self.company.name = "A & B <Test> Co"
+        self.company.save(update_fields=["name"])
+
+        recon = StatementReconciliation.objects.create(
+            company=self.company,
+            party_ledger=self.supplier,
+            reconciliation_type="SUPPLIER",
+            period_start=datetime.date(2026, 4, 1),
+            period_end=datetime.date(2026, 4, 30),
+            notes="=1+1 & <unsafe>",
+            created_by=self.owner,
+        )
+        from apps.accounting.statement_recon_models import InternalStatementSnapshot, StatementImportBatch
+        batch = StatementImportBatch.objects.create(reconciliation=recon, company=self.company, original_filename="adv.csv", file_type="CSV", file_hash="adv")
+        ext1 = StatementLine.objects.create(
+            reconciliation=recon, import_batch=batch, company=self.company, row_number=1,
+            transaction_date=datetime.date(2026, 4, 5), external_reference="=CMD('calc')",
+            description="=HYPERLINK(\"http://evil\",\"click\")", document_type="INVOICE",
+            raw_debit=Decimal("10000.00"), canonical_signed_amount=Decimal("-10000.00"),
+        )
+        ext2 = StatementLine.objects.create(
+            reconciliation=recon, import_batch=batch, company=self.company, row_number=2,
+            transaction_date=datetime.date(2026, 4, 6), external_reference="PMT-ADV",
+            document_type="PAYMENT", raw_credit=Decimal("10000.00"), canonical_signed_amount=Decimal("10000.00"),
+        )
+        ext_excl = StatementLine.objects.create(
+            reconciliation=recon, import_batch=batch, company=self.company, row_number=3,
+            transaction_date=datetime.date(2026, 4, 7), external_reference="EXCL-1",
+            raw_debit=Decimal("500.00"), canonical_signed_amount=Decimal("-500.00"), is_excluded=True,
+        )
+        StatementPerspectiveService.generate_internal_snapshot(recon)
+        int_pur = InternalStatementSnapshot.objects.get(reconciliation=recon, voucher=v_pur)
+        int_pmt = InternalStatementSnapshot.objects.get(reconciliation=recon, voucher=v_pmt)
+
+        # Direction mismatch rejected
+        r_dir = self.client.post(
+            f"/api/v1/accounting/statement-reconciliations/{recon.id}/matches/manual/",
+            {"external_line_ids": [str(ext1.id)], "internal_line_ids": [str(int_pmt.id)]},
+            format="json", HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(r_dir.status_code, 400)
+
+        # Excluded line rejected
+        r_excl = self.client.post(
+            f"/api/v1/accounting/statement-reconciliations/{recon.id}/matches/manual/",
+            {"external_line_ids": [str(ext_excl.id)], "internal_line_ids": [str(int_pur.id)]},
+            format="json", HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(r_excl.status_code, 400)
+
+        # Negative / over-allocation rejected
+        r_neg = self.client.post(
+            f"/api/v1/accounting/statement-reconciliations/{recon.id}/matches/manual/",
+            {"external_line_ids": [str(ext1.id)], "internal_line_ids": [str(int_pur.id)], "allocated_amount": "-100.00"},
+            format="json", HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(r_neg.status_code, 400)
+
+        # Valid manual match succeeds
+        r_ok = self.client.post(
+            f"/api/v1/accounting/statement-reconciliations/{recon.id}/matches/manual/",
+            {"external_line_ids": [str(ext1.id)], "internal_line_ids": [str(int_pur.id)]},
+            format="json", HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(r_ok.status_code, 201)
+
+        # Second manual match on already-allocated line blocked (no over-allocation)
+        r_over = self.client.post(
+            f"/api/v1/accounting/statement-reconciliations/{recon.id}/matches/manual/",
+            {"external_line_ids": [str(ext1.id)], "internal_line_ids": [str(int_pur.id)]},
+            format="json", HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(r_over.status_code, 400)
+
+        # Excel formula injection neutralized + Cache-Control header present
+        xlsx_resp = self.client.get(
+            f"/api/v1/accounting/statement-reconciliations/{recon.id}/export/excel/",
+            HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(xlsx_resp.status_code, 200)
+        self.assertIn("no-store", xlsx_resp["Cache-Control"])
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_resp.content))
+        unmatched_ws = wb["Unmatched External"]
+        # Check Matched Transactions sheet for neutralized formula
+        matched_ws = wb["Matched Transactions"]
+        ext_ref_cell = str(matched_ws.cell(row=2, column=6).value)
+        self.assertTrue(ext_ref_cell.startswith("'="))
+
+        # PDF export handles XML/markup characters safely
+        pdf_resp = self.client.get(
+            f"/api/v1/accounting/statement-reconciliations/{recon.id}/export/pdf/",
+            HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(pdf_resp.status_code, 200)
+        self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+        self.assertIn("no-store", pdf_resp["Cache-Control"])
+
+        # Finalize & verify finalized immutability on map-columns and generate-internal
+        self.client.post(
+            f"/api/v1/accounting/statement-reconciliations/{recon.id}/finalize/",
+            {"allow_partial": True}, format="json", HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(
+            self.client.post(f"/api/v1/accounting/statement-reconciliations/{recon.id}/map-columns/", {}, format="json", HTTP_X_COMPANY_ID=str(self.company.id)).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(f"/api/v1/accounting/statement-reconciliations/{recon.id}/generate-internal/", {}, format="json", HTTP_X_COMPANY_ID=str(self.company.id)).status_code,
+            400,
+        )
+
+        # Accounting truth invariant: original vouchers and ledger entries completely unchanged
+        after_vouchers = list(Voucher.objects.filter(company=self.company).order_by("id").values_list("id", "status", "total_amount"))
+        after_entries = list(LedgerEntry.objects.filter(company=self.company).order_by("id").values_list("id", "debit_amount", "credit_amount"))
+        self.assertEqual(before_vouchers, after_vouchers)
+        self.assertEqual(before_entries, after_entries)

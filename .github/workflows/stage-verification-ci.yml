@@ -99,6 +99,7 @@ jobs:
             apps.accounts.tests_stage1_2_auth_cookies \
             apps.accounts.tests_play_launch_account_deletion \
             apps.accounting.tests_upload_security \
+            apps.accounting.tests_statement_reconciliation \
             apps.audit.tests \
             apps.common.tests_disaster_recovery \
             --verbosity=2

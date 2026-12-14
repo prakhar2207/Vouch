@@ -210,8 +210,12 @@ export default function StatementReconDetailView({ reconId, initialFilter = "ALL
 
   const openClarification = async () => {
     if (!activeCompanyId) return;
-    const rep = await fetchClarificationReport(activeCompanyId, reconId);
-    setClarification(rep);
+    try {
+      const rep = await fetchClarificationReport(activeCompanyId, reconId);
+      setClarification(rep);
+    } catch (err: any) {
+      setError(err?.response?.data?.error || err?.message || "Failed to load clarification report.");
+    }
   };
 
   if (loading && !detail) {

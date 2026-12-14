@@ -1,4 +1,5 @@
-import io
+from io import BytesIO
+from xml.sax.saxutils import escape as xml_escape
 from decimal import Decimal
 from typing import Any, Dict, List
 
@@ -21,6 +22,14 @@ from apps.accounting.statement_recon_models import (
 
 def _q(val) -> Decimal:
     return Decimal(str(val or "0.00")).quantize(Decimal("0.01"))
+
+
+def _safe_excel_cell(val):
+    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        if val[0] == "-" and len(val) > 1 and (val[1].isdigit() or val[1] == "."):
+            return val
+        return "'" + val
+    return val
 
 
 class StatementExportService:
@@ -68,7 +77,7 @@ class StatementExportService:
                 cell.fill = header_fill
                 cell.font = header_font
             for r in rows:
-                ws.append(r)
+                ws.append([_safe_excel_cell(c) for c in r])
 
         # 1. Summary
         ws_sum = wb.active
@@ -185,7 +194,7 @@ class StatementExportService:
         ]
         setup_sheet(ws_unres, ["Type", "Difference", "Status", "Explanation"], unres_rows)
 
-        buf = io.BytesIO()
+        buf = BytesIO()
         wb.save(buf)
         return buf.getvalue()
 
@@ -193,16 +202,16 @@ class StatementExportService:
     def export_pdf_bytes(cls, reconciliation: StatementReconciliation) -> bytes:
         matches, unmatched_ext, unmatched_int, discrepancies = cls._collect_sets(reconciliation)
         summary = reconciliation.summary_metrics or {}
-        buf = io.BytesIO()
+        buf = BytesIO()
         doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=24, rightMargin=24, topMargin=24, bottomMargin=24)
         styles = getSampleStyleSheet()
         elements = []
 
         elements.append(Paragraph(f"<b>SriLekh Counterparty Statement Reconciliation Report (v{reconciliation.version})</b>", styles["Title"]))
         elements.append(Paragraph(
-            f"Business: <b>{reconciliation.company.name}</b> | Counterparty: <b>{reconciliation.party_ledger.name}</b> "
-            f"(GSTIN: {reconciliation.party_ledger.gstin or 'N/A'}) | Type: <b>{reconciliation.reconciliation_type}</b> | "
-            f"Period: <b>{reconciliation.period_start} to {reconciliation.period_end}</b> | Status: <b>{reconciliation.status}</b>",
+            f"Business: <b>{xml_escape(str(reconciliation.company.name))}</b> | Counterparty: <b>{xml_escape(str(reconciliation.party_ledger.name))}</b> "
+            f"(GSTIN: {xml_escape(str(reconciliation.party_ledger.gstin or 'N/A'))}) | Type: <b>{xml_escape(str(reconciliation.reconciliation_type))}</b> | "
+            f"Period: <b>{reconciliation.period_start} to {reconciliation.period_end}</b> | Status: <b>{xml_escape(str(reconciliation.status))}</b>",
             styles["Normal"],
         ))
         elements.append(Spacer(1, 10))
@@ -254,7 +263,7 @@ class StatementExportService:
 
         if reconciliation.notes:
             elements.append(Spacer(1, 10))
-            elements.append(Paragraph(f"<b>Notes:</b> {reconciliation.notes}", styles["Normal"]))
+            elements.append(Paragraph(f"<b>Notes:</b> {xml_escape(str(reconciliation.notes))}", styles["Normal"]))
 
         doc.build(elements)
         return buf.getvalue()

@@ -61,6 +61,11 @@ class CounterpartyStatementMatchingService:
         date_tolerance_days: Optional[int] = None,
         amount_tolerance: Optional[Decimal] = None,
     ) -> Dict[str, object]:
+        # Lock reconciliation row to prevent concurrent matching runs from duplicating matches/discrepancies
+        reconciliation = StatementReconciliation.objects.select_for_update().get(id=reconciliation.id)
+        if reconciliation.status == "FINALIZED":
+            raise ValueError("Cannot run matching on a finalized reconciliation.")
+
         cfg = dict(reconciliation.normalization_config or {})
         date_tol = int(date_tolerance_days if date_tolerance_days is not None else cfg.get("date_tolerance_days", cls.DEFAULT_DATE_TOLERANCE_DAYS))
         amt_tol = _q(amount_tolerance if amount_tolerance is not None else cfg.get("amount_tolerance", cls.DEFAULT_AMOUNT_TOLERANCE))

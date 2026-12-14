@@ -583,6 +583,8 @@ class StatementMapColumnsAPIView(APIView):
         denied = _require_write_role(request, company)
         if denied:
             return denied
+        if recon.status == "FINALIZED":
+            return Response({"success": False, "error": "Finalized reconciliation cannot be modified."}, status=400)
 
         data = request.data
         manual_rows = data.get("manual_rows")
@@ -706,6 +708,8 @@ class StatementGenerateInternalAPIView(APIView):
         denied = _require_write_role(request, company)
         if denied:
             return denied
+        if recon.status == "FINALIZED":
+            return Response({"success": False, "error": "Finalized reconciliation cannot be modified."}, status=400)
 
         res = StatementPerspectiveService.generate_internal_snapshot(recon)
         _log_audit(recon, company, request.user, "INTERNAL_SNAPSHOT_GENERATED", res)
@@ -744,6 +748,7 @@ class StatementRunMatchingAPIView(APIView):
 class StatementMatchDecisionAPIView(APIView):
     permission_classes = [IsAuthenticated, IsCompanyMember]
 
+    @transaction.atomic
     def post(self, request, recon_id, match_id):
         company, recon, err = _get_recon_or_404(request, recon_id)
         if err:
@@ -751,10 +756,11 @@ class StatementMatchDecisionAPIView(APIView):
         denied = _require_write_role(request, company)
         if denied:
             return denied
+        recon = StatementReconciliation.objects.select_for_update().get(id=recon.id)
         if recon.status == "FINALIZED":
             return Response({"success": False, "error": "Reconciliation is finalized."}, status=400)
 
-        match = StatementMatch.objects.filter(id=match_id, reconciliation=recon, company=company).first()
+        match = StatementMatch.objects.select_for_update().filter(id=match_id, reconciliation=recon, company=company).first()
         if not match:
             return Response({"success": False, "error": "Match not found."}, status=404)
 
@@ -763,6 +769,43 @@ class StatementMatchDecisionAPIView(APIView):
             return Response({"success": False, "error": "Invalid action."}, status=400)
 
         if action == "CONFIRM":
+            if match.confirmation_status == "CONFIRMED":
+                summary = CounterpartyStatementMatchingService.recalculate_summary(recon)
+                return Response({"success": True, "data": {**summary, "idempotent": True}})
+
+            other_confirmed = StatementMatchLine.objects.filter(
+                match__reconciliation=recon,
+                match__confirmation_status__in=["CONFIRMED", "DISPUTED"],
+            ).exclude(match=match)
+
+            ext_used = {
+                r["external_line_id"]: _q(r["tot"])
+                for r in other_confirmed.filter(side="EXTERNAL", external_line_id__isnull=False)
+                .values("external_line_id").annotate(tot=Sum("allocated_amount"))
+            }
+            int_used = {
+                r["internal_line_id"]: _q(r["tot"])
+                for r in other_confirmed.filter(side="INTERNAL", internal_line_id__isnull=False)
+                .values("internal_line_id").annotate(tot=Sum("allocated_amount"))
+            }
+            for ml in match.lines.select_related("external_line", "internal_line").all():
+                if ml.side == "EXTERNAL" and ml.external_line:
+                    if ml.external_line.is_excluded:
+                        return Response({"success": False, "error": "Cannot confirm match containing an excluded statement line."}, status=400)
+                    avail = _q(abs(ml.external_line.canonical_signed_amount) - ext_used.get(ml.external_line_id, Decimal("0.00")))
+                    if _q(ml.allocated_amount) > avail:
+                        return Response(
+                            {"success": False, "error": f"Over-allocation blocked: external line only has {avail} remaining."},
+                            status=400,
+                        )
+                elif ml.side == "INTERNAL" and ml.internal_line:
+                    avail = _q(abs(ml.internal_line.canonical_signed_amount) - int_used.get(ml.internal_line_id, Decimal("0.00")))
+                    if _q(ml.allocated_amount) > avail:
+                        return Response(
+                            {"success": False, "error": f"Over-allocation blocked: internal voucher {ml.internal_line.voucher_number} only has {avail} remaining."},
+                            status=400,
+                        )
+
             match.confirmation_status = "CONFIRMED"
             match.confirmed_by = request.user
             match.confirmed_at = timezone.now()
@@ -830,21 +873,71 @@ class StatementManualMatchAPIView(APIView):
         denied = _require_write_role(request, company)
         if denied:
             return denied
+        recon = StatementReconciliation.objects.select_for_update().get(id=recon.id)
         if recon.status == "FINALIZED":
             return Response({"success": False, "error": "Reconciliation is finalized."}, status=400)
 
-        ext_ids = request.data.get("external_line_ids") or []
-        int_ids = request.data.get("internal_line_ids") or []
+        ext_ids = list(dict.fromkeys(request.data.get("external_line_ids") or []))
+        int_ids = list(dict.fromkeys(request.data.get("internal_line_ids") or []))
         if not ext_ids or not int_ids:
             return Response({"success": False, "error": "Select at least one external and one internal transaction."}, status=400)
 
-        exts = list(StatementLine.objects.filter(reconciliation=recon, company=company, id__in=ext_ids))
+        exts = list(StatementLine.objects.filter(reconciliation=recon, company=company, is_excluded=False, id__in=ext_ids))
         ints = list(InternalStatementSnapshot.objects.filter(reconciliation=recon, company=company, id__in=int_ids))
         if len(exts) != len(ext_ids) or len(ints) != len(int_ids):
-            return Response({"success": False, "error": "Invalid line selection for this reconciliation."}, status=400)
+            return Response({"success": False, "error": "Invalid or excluded line selection for this reconciliation."}, status=400)
 
-        ext_tot = _q(sum(abs(e.canonical_signed_amount) for e in exts))
-        int_tot = _q(sum(abs(i.canonical_signed_amount) for i in ints))
+        ext_signs = {1 if e.canonical_signed_amount > 0 else (-1 if e.canonical_signed_amount < 0 else 0) for e in exts}
+        int_signs = {1 if i.canonical_signed_amount > 0 else (-1 if i.canonical_signed_amount < 0 else 0) for i in ints}
+        if 0 in ext_signs or 0 in int_signs or len(ext_signs) > 1 or len(int_signs) > 1 or ext_signs != int_signs:
+            return Response(
+                {"success": False, "error": "Selected lines must have compatible non-zero accounting directions."},
+                status=400,
+            )
+
+        active_lines = StatementMatchLine.objects.filter(
+            match__reconciliation=recon,
+            match__confirmation_status__in=["CONFIRMED", "DISPUTED"],
+        )
+        ext_used = {
+            r["external_line_id"]: _q(r["tot"])
+            for r in active_lines.filter(side="EXTERNAL", external_line_id__in=ext_ids)
+            .values("external_line_id").annotate(tot=Sum("allocated_amount"))
+        }
+        int_used = {
+            r["internal_line_id"]: _q(r["tot"])
+            for r in active_lines.filter(side="INTERNAL", internal_line_id__in=int_ids)
+            .values("internal_line_id").annotate(tot=Sum("allocated_amount"))
+        }
+
+        ext_allocs = []
+        for e in exts:
+            rem = _q(abs(e.canonical_signed_amount) - ext_used.get(e.id, Decimal("0.00")))
+            if rem <= Decimal("0.00"):
+                return Response({"success": False, "error": f"External line Row #{e.row_number} has no remaining unallocated amount."}, status=400)
+            ext_allocs.append((e, rem))
+
+        int_allocs = []
+        for i in ints:
+            rem = _q(abs(i.canonical_signed_amount) - int_used.get(i.id, Decimal("0.00")))
+            if rem <= Decimal("0.00"):
+                return Response({"success": False, "error": f"Internal voucher {i.voucher_number} has no remaining unallocated amount."}, status=400)
+            int_allocs.append((i, rem))
+
+        ext_tot = _q(sum(a for _, a in ext_allocs))
+        int_tot = _q(sum(a for _, a in int_allocs))
+        if request.data.get("allocated_amount") is not None:
+            req_amt = _q(request.data["allocated_amount"])
+            if req_amt <= Decimal("0.00"):
+                return Response({"success": False, "error": "Allocation amount must be positive."}, status=400)
+            if req_amt > ext_tot or req_amt > int_tot:
+                return Response({"success": False, "error": "Requested allocation exceeds remaining available amount."}, status=400)
+            if len(ext_allocs) == 1 and len(int_allocs) == 1:
+                ext_allocs[0] = (ext_allocs[0][0], req_amt)
+                int_allocs[0] = (int_allocs[0][0], req_amt)
+                ext_tot = req_amt
+                int_tot = req_amt
+
         m_type = "ONE_TO_ONE" if len(exts) == 1 and len(ints) == 1 else ("ONE_TO_MANY" if len(exts) == 1 else "MANY_TO_ONE")
 
         match = StatementMatch.objects.create(
@@ -864,13 +957,13 @@ class StatementManualMatchAPIView(APIView):
             confirmed_by=request.user,
             confirmed_at=timezone.now(),
         )
-        for e in exts:
+        for e, amt in ext_allocs:
             StatementMatchLine.objects.create(
-                match=match, company=company, side="EXTERNAL", external_line=e, allocated_amount=abs(e.canonical_signed_amount)
+                match=match, company=company, side="EXTERNAL", external_line=e, allocated_amount=amt
             )
-        for i in ints:
+        for i, amt in int_allocs:
             StatementMatchLine.objects.create(
-                match=match, company=company, side="INTERNAL", internal_line=i, allocated_amount=abs(i.canonical_signed_amount)
+                match=match, company=company, side="INTERNAL", internal_line=i, allocated_amount=amt
             )
 
         summary = CounterpartyStatementMatchingService.recalculate_summary(recon)
@@ -892,7 +985,7 @@ class StatementDiscrepancyResolveAPIView(APIView):
         if recon.status == "FINALIZED":
             return Response({"success": False, "error": "Reconciliation is finalized."}, status=400)
 
-        disc = StatementDiscrepancy.objects.filter(id=disc_id, reconciliation=recon, company=company).select_related("external_line", "internal_line").first()
+        disc = StatementDiscrepancy.objects.select_for_update().filter(id=disc_id, reconciliation=recon, company=company).select_related("external_line", "internal_line").first()
         if not disc:
             return Response({"success": False, "error": "Discrepancy not found."}, status=404)
 
@@ -911,6 +1004,8 @@ class StatementDiscrepancyResolveAPIView(APIView):
             return Response({"success": False, "error": f"Unsupported action '{action}'."}, status=400)
 
         if action == "CREATE_DRAFT_VOUCHER":
+            if disc.draft_voucher_id:
+                return Response({"success": False, "error": "A draft correction voucher has already been created for this discrepancy."}, status=400)
             ext = disc.external_line
             v_type = request.data.get("voucher_type") or (
                 "CREDIT_NOTE" if disc.discrepancy_type == "CREDIT_NOTE_MISSING"
@@ -957,6 +1052,7 @@ class StatementFinalizeAPIView(APIView):
         denied = _require_write_role(request, company)
         if denied:
             return denied
+        recon = StatementReconciliation.objects.select_for_update().get(id=recon.id)
         if recon.status == "FINALIZED":
             return Response({"success": False, "error": "This reconciliation is already finalized."}, status=400)
 
@@ -991,6 +1087,7 @@ class StatementReopenAPIView(APIView):
         denied = _require_write_role(request, company)
         if denied:
             return denied
+        recon = StatementReconciliation.objects.select_for_update().get(id=recon.id)
 
         # Create a new versioned run instead of mutating finalized historical state
         new_recon = StatementReconciliation.objects.create(
@@ -1029,7 +1126,10 @@ class StatementExportExcelAPIView(APIView):
         xlsx_bytes = StatementExportService.export_excel_bytes(recon)
         _log_audit(recon, company, request.user, "EXPORTED_EXCEL", {})
         resp = HttpResponse(xlsx_bytes, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        resp["Content-Disposition"] = f'attachment; filename="reconciliation_{recon.party_ledger.name[:25]}_v{recon.version}.xlsx"'
+        safe_name = "".join(c for c in recon.party_ledger.name[:25] if c.isalnum() or c in ("_", "-", " ")).strip() or "party"
+        resp["Content-Disposition"] = f'attachment; filename="reconciliation_{safe_name}_v{recon.version}.xlsx"'
+        resp["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        resp["Pragma"] = "no-cache"
         return resp
 
 
@@ -1043,7 +1143,10 @@ class StatementExportPDFAPIView(APIView):
         pdf_bytes = StatementExportService.export_pdf_bytes(recon)
         _log_audit(recon, company, request.user, "EXPORTED_PDF", {})
         resp = HttpResponse(pdf_bytes, content_type="application/pdf")
-        resp["Content-Disposition"] = f'attachment; filename="reconciliation_{recon.party_ledger.name[:25]}_v{recon.version}.pdf"'
+        safe_name = "".join(c for c in recon.party_ledger.name[:25] if c.isalnum() or c in ("_", "-", " ")).strip() or "party"
+        resp["Content-Disposition"] = f'attachment; filename="reconciliation_{safe_name}_v{recon.version}.pdf"'
+        resp["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        resp["Pragma"] = "no-cache"
         return resp
 
 
@@ -1076,7 +1179,10 @@ class StatementSourceFileDownloadAPIView(APIView):
             data = fh.read()
         _log_audit(recon, company, request.user, "SOURCE_FILE_DOWNLOADED", {"batch_id": str(batch.id)})
         resp = HttpResponse(data, content_type="application/octet-stream")
-        resp["Content-Disposition"] = f'attachment; filename="{batch.original_filename}"'
+        safe_fn = "".join(c for c in batch.original_filename if c.isalnum() or c in (".", "_", "-", " ")).strip() or "statement"
+        resp["Content-Disposition"] = f'attachment; filename="{safe_fn}"'
+        resp["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        resp["Pragma"] = "no-cache"
         return resp
 
 
