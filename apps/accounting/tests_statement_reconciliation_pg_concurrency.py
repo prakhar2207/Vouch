@@ -41,10 +41,10 @@ class CounterpartyStatementPostgresConcurrencyTests(TransactionTestCase):
         if os.environ.get("REQUIRE_POSTGRES_CONCURRENCY_TESTS") == "1":
             self.assertEqual(connection.vendor, "postgresql", "PostgreSQL is required for concurrency certification.")
         self.user1 = User.objects.create_user(email="pg1@recon.test", password="Password123!", role="OWNER")
-        self.user2 = User.objects.create_user(email="pg2@recon.test", password="Password123!", role="ACCOUNTANT")
+        self.user2 = User.objects.create_user(email="pg2@recon.test", password="Password123!", role="CA")
         self.company = Company.objects.create(name="PG Concurrency Co")
         UserCompany.objects.create(user=self.user1, company=self.company, role="OWNER")
-        UserCompany.objects.create(user=self.user2, company=self.company, role="ACCOUNTANT")
+        UserCompany.objects.create(user=self.user2, company=self.company, role="CA")
         self.fy = FinancialYear.objects.create(
             company=self.company,
             name="FY 2026-27",
