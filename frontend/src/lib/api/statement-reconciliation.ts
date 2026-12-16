@@ -92,6 +92,17 @@ export async function uploadStatementFile(
   return res.data.data;
 }
 
+export async function uploadClientParsedStatement(
+  companyId: string,
+  reconId: string,
+  payload: Record<string, any>
+) {
+  const res = await api.post(`${BASE}/${reconId}/upload/`, payload, {
+    headers: headersFor(companyId),
+  });
+  return res.data.data;
+}
+
 export async function confirmStatementMapping(companyId: string, reconId: string, payload: Record<string, any>) {
   const res = await api.post(`${BASE}/${reconId}/map-columns/`, payload, { headers: headersFor(companyId) });
   return res.data.data;

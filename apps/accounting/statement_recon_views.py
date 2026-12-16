@@ -18,8 +18,10 @@ from apps.accounting.models import FinancialYear, Voucher
 from apps.accounting.services.statement_export_service import StatementExportService
 from apps.accounting.services.statement_matching_service import CounterpartyStatementMatchingService
 from apps.accounting.services.statement_parser_service import (
+    ALLOWED_STATEMENT_EXTENSIONS,
     PARSER_VERSION,
     StatementParserService,
+    detect_column_mapping,
     normalize_reference,
     parse_decimal_amount,
     parse_statement_date,
@@ -31,7 +33,12 @@ from apps.accounting.services.statement_storage_service import (
     StatementStorageService,
     StatementStorageUnavailableError,
 )
-from apps.accounting.services.upload_security import UploadValidationError
+from apps.accounting.services.upload_security import (
+    MAX_IMPORT_FILE_SIZE,
+    MAX_IMPORT_ROWS,
+    UploadValidationError,
+    validate_upload_filename,
+)
 from apps.accounting.statement_recon_models import (
     InternalStatementSnapshot,
     StatementDiscrepancy,
@@ -485,24 +492,77 @@ class StatementUploadAPIView(APIView):
             return Response({"success": False, "error": "Cannot upload to a finalized reconciliation."}, status=400)
 
         uploaded = request.FILES.get("file")
-        if not uploaded:
+        client_parsed = bool(request.data.get("client_parsed"))
+        if not uploaded and not client_parsed:
             return Response({"success": False, "error": "No statement file provided."}, status=400)
 
         batch_id = uuid.uuid4()
-        try:
-            stored = StatementParserService.validate_and_store_upload(uploaded, company.id, batch_id)
-            extracted = StatementParserService.extract_tabular_data(
-                stored["raw_bytes"],
-                stored["file_type"],
-                worksheet_name=request.data.get("worksheet_name", ""),
-                page_selection=request.data.get("page_selection", ""),
-            )
-        except UploadValidationError as exc:
-            return Response({"success": False, "error": str(exc)}, status=400)
-        except StatementStorageUnavailableError as exc:
-            return Response({"success": False, "error": str(exc)}, status=503)
-        except StatementStorageCorruptionError as exc:
-            return Response({"success": False, "error": str(exc)}, status=500)
+        if uploaded:
+            try:
+                stored = StatementParserService.validate_and_store_upload(uploaded, company.id, batch_id)
+                extracted = StatementParserService.extract_tabular_data(
+                    stored["raw_bytes"],
+                    stored["file_type"],
+                    worksheet_name=request.data.get("worksheet_name", ""),
+                    page_selection=request.data.get("page_selection", ""),
+                )
+            except UploadValidationError as exc:
+                return Response({"success": False, "error": str(exc)}, status=400)
+            except StatementStorageUnavailableError as exc:
+                return Response({"success": False, "error": str(exc)}, status=503)
+            except StatementStorageCorruptionError as exc:
+                return Response({"success": False, "error": str(exc)}, status=500)
+        else:
+            raw_filename = str(request.data.get("original_filename") or "").strip()
+            try:
+                ext = validate_upload_filename(raw_filename, ALLOWED_STATEMENT_EXTENSIONS)
+                file_size = int(request.data.get("file_size") or 0)
+                if file_size <= 0 or file_size > MAX_IMPORT_FILE_SIZE:
+                    raise UploadValidationError("Invalid or oversized file_size for client-parsed statement.")
+                headers = request.data.get("headers") or []
+                rows = request.data.get("rows") or []
+                if not isinstance(headers, list) or not isinstance(rows, list):
+                    raise UploadValidationError("headers and rows must be lists.")
+                if len(rows) > MAX_IMPORT_ROWS:
+                    raise UploadValidationError(f"Statement exceeds maximum {MAX_IMPORT_ROWS} rows limit.")
+            except (UploadValidationError, TypeError, ValueError) as exc:
+                return Response({"success": False, "error": str(exc)}, status=400)
+
+            clean_headers = [str(h or "").strip()[:120] for h in headers[:100]]
+            clean_rows = [
+                ["" if cell is None else str(cell)[:500] for cell in r[:100]]
+                for r in rows
+                if isinstance(r, list)
+            ]
+            file_hash = str(request.data.get("file_hash") or "").strip().lower()
+            if len(file_hash) != 64 or any(c not in "0123456789abcdef" for c in file_hash):
+                import hashlib
+                import json as _json
+                file_hash = hashlib.sha256(
+                    _json.dumps({"filename": raw_filename, "headers": clean_headers, "rows": clean_rows}, sort_keys=True).encode("utf-8")
+                ).hexdigest()
+
+            file_type_map = {".pdf": "PDF", ".xlsx": "XLSX", ".csv": "CSV"}
+            col_map = detect_column_mapping(clean_headers) if clean_headers else {}
+            stored = {
+                "original_filename": raw_filename[:255],
+                "file_type": file_type_map[ext],
+                "content_type": str(request.data.get("content_type") or "")[:120],
+                "file_size": file_size,
+                "file_hash": file_hash,
+                "storage_backend": "CLIENT_PARSED",
+                "storage_key": "",
+                "storage_path": "",
+            }
+            extracted = {
+                "headers": clean_headers,
+                "rows": clean_rows,
+                "column_mapping": col_map,
+                "worksheet_name": str(request.data.get("worksheet_name") or "")[:120],
+                "available_worksheets": [str(w)[:120] for w in (request.data.get("available_worksheets") or [])[:50]],
+                "parsing_status": "PARSED" if clean_rows else "EMPTY_OR_SCANNED",
+                "warnings": [str(w)[:300] for w in (request.data.get("warnings") or [])[:20]],
+            }
 
         dup_exists = StatementImportBatch.objects.filter(
             company=company,
@@ -526,7 +586,7 @@ class StatementUploadAPIView(APIView):
                 storage_backend=stored["storage_backend"],
                 storage_key=stored["storage_key"],
                 storage_path=stored["storage_path"],
-                file_availability="AVAILABLE",
+                file_availability="CLIENT_PARSED" if stored["storage_backend"] == "CLIENT_PARSED" else "AVAILABLE",
                 import_status="PARSED" if extracted["rows"] else "UPLOADED",
                 parsing_status=extracted["parsing_status"],
                 parser_version=PARSER_VERSION,

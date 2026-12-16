@@ -593,3 +593,53 @@ class CounterpartyStatementEndToEndTests(TestCase):
             ).status_code,
             404,
         )
+
+    @override_settings(STATEMENT_RECON_REQUIRE_DURABLE_STORAGE=True, STATEMENT_RECON_STORAGE_BACKEND="local")
+    def test_client_parsed_statement_ingestion_works_without_durable_storage(self):
+        from apps.accounting.statement_recon_models import StatementImportBatch
+
+        create_res = self.client.post(
+            "/api/v1/accounting/statement-reconciliations/",
+            {
+                "reconciliation_type": "SUPPLIER",
+                "party_id": str(self.supplier.id),
+                "period_start": "2026-04-01",
+                "period_end": "2026-04-30",
+                "statement_date": "2026-04-30",
+            },
+            format="json",
+            HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(create_res.status_code, 201)
+        recon_id = create_res.json()["data"]["id"]
+
+        up_res = self.client.post(
+            f"/api/v1/accounting/statement-reconciliations/{recon_id}/upload/",
+            {
+                "client_parsed": True,
+                "original_filename": "satyam_statement.pdf",
+                "content_type": "application/pdf",
+                "file_size": 12345,
+                "file_hash": "a" * 64,
+                "headers": ["Date", "Particulars", "Vch No", "Debit", "Credit"],
+                "rows": [
+                    ["10/04/2026", "Purchase Inv INV-100", "INV-100", "0.00", "50000.00"],
+                    ["15/04/2026", "Payment NEFT", "UTR-991", "20000.00", "0.00"],
+                ],
+            },
+            format="json",
+            HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(up_res.status_code, 201)
+        data = up_res.json()["data"]
+        self.assertEqual(data["line_count"], 2)
+        batch = StatementImportBatch.objects.get(id=data["batch_id"])
+        self.assertEqual(batch.storage_backend, "CLIENT_PARSED")
+        self.assertEqual(batch.file_availability, "CLIENT_PARSED")
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/accounting/statement-reconciliations/{recon_id}/source-file/{batch.id}/",
+                HTTP_X_COMPANY_ID=str(self.company.id),
+            ).status_code,
+            404,
+        )

@@ -12,8 +12,10 @@ import {
   generateInternalStatement,
   ReconciliationType,
   runStatementMatching,
+  uploadClientParsedStatement,
   uploadStatementFile,
 } from "@/lib/api/statement-reconciliation";
+import { parseStatementFileOnClient } from "@/lib/reconciliation/client-statement-parser";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -141,10 +143,20 @@ function NewStatementReconciliationInner() {
           setBusy(false);
           return;
         }
-        const up = await uploadStatementFile(activeCompanyId, currentReconId, file, {
-          worksheet_name: worksheetName,
-          date_format_hint: dateFormatHint,
-        });
+        let up: any;
+        try {
+          const clientPayload = await parseStatementFileOnClient(file, {
+            worksheet_name: worksheetName,
+            date_format_hint: dateFormatHint,
+          });
+          up = await uploadClientParsedStatement(activeCompanyId, currentReconId, clientPayload);
+        } catch (clientErr: any) {
+          // Fallback to server-side upload/parsing if client-side parsing fails
+          up = await uploadStatementFile(activeCompanyId, currentReconId, file, {
+            worksheet_name: worksheetName,
+            date_format_hint: dateFormatHint,
+          });
+        }
         setUploadResult(up);
         setColMapping(up.column_mapping || {});
         setWorksheetName(up.worksheet_name || "");
