@@ -1,5 +1,9 @@
 import { parseSpreadsheetFileToRows } from "@/lib/import/spreadsheet-parser";
 
+export type StatementImageOcrExtractor = (
+  images: Array<{ base64: string; mime_type: string }>
+) => Promise<{ headers: string[]; rows: string[][]; warnings: string[] }>;
+
 export interface ClientParsedStatementPayload {
   client_parsed: true;
   original_filename: string;
@@ -97,10 +101,8 @@ async function parsePdfToTable(buffer: ArrayBuffer): Promise<{
   }
 
   if (allRows.length === 0) {
-    warnings.push(
-      "No extractable text table was found in this PDF (it may be a scanned image PDF). Switch to Manual Entry if needed."
-    );
-    return { headers: [], rows: [], warnings };
+    // Scanned / image-only PDF: render pages to JPEG in the browser for subscribed OCR extraction
+    return { headers: [], rows: [], warnings: [] };
   }
 
   // Pick the first row matching common statement header keywords, or the first wide row
@@ -120,9 +122,53 @@ async function parsePdfToTable(buffer: ArrayBuffer): Promise<{
   return { headers, rows, warnings };
 }
 
+async function renderPdfPagesToImages(
+  buffer: ArrayBuffer,
+  maxPages = 5
+): Promise<Array<{ base64: string; mime_type: string }>> {
+  // @ts-ignore - pdfjs-dist ESM bundle
+  const pdfjs = await import("pdfjs-dist/build/pdf.mjs");
+  if (typeof window !== "undefined" && !pdfjs.GlobalWorkerOptions.workerSrc) {
+    pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+  }
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer) }).promise;
+  const pageCount = Math.min(doc.numPages, maxPages);
+  const images: Array<{ base64: string; mime_type: string }> = [];
+
+  for (let p = 1; p <= pageCount; p++) {
+    const page = await doc.getPage(p);
+    const viewport = page.getViewport({ scale: 1.8 });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) continue;
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    images.push({
+      base64: canvas.toDataURL("image/jpeg", 0.85),
+      mime_type: "image/jpeg",
+    });
+  }
+  return images;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 export async function parseStatementFileOnClient(
   file: File,
-  options: { worksheet_name?: string; date_format_hint?: string } = {}
+  options: {
+    worksheet_name?: string;
+    date_format_hint?: string;
+    imageOcrExtractor?: StatementImageOcrExtractor;
+  } = {}
 ): Promise<ClientParsedStatementPayload> {
   const lower = file.name.toLowerCase();
   const buffer = await file.arrayBuffer();
@@ -130,17 +176,86 @@ export async function parseStatementFileOnClient(
 
   if (lower.endsWith(".pdf")) {
     const { headers, rows, warnings } = await parsePdfToTable(buffer);
+    if (rows.length > 0) {
+      return {
+        client_parsed: true,
+        original_filename: file.name,
+        content_type: file.type || "application/pdf",
+        file_size: file.size,
+        file_hash: fileHash,
+        headers,
+        rows,
+        worksheet_name: "",
+        available_worksheets: [],
+        warnings,
+        date_format_hint: options.date_format_hint,
+      };
+    }
+
+    if (!options.imageOcrExtractor) {
+      throw new Error(
+        "No extractable text table was found in this PDF. Scanned PDF OCR is available for subscribed accounts only."
+      );
+    }
+
+    const pageImages = await renderPdfPagesToImages(buffer, 5);
+    if (pageImages.length === 0) {
+      throw new Error("Could not render pages from scanned PDF.");
+    }
+    const ocrResult = await options.imageOcrExtractor(pageImages);
     return {
       client_parsed: true,
       original_filename: file.name,
       content_type: file.type || "application/pdf",
       file_size: file.size,
       file_hash: fileHash,
-      headers,
-      rows,
+      headers: ocrResult.headers || [],
+      rows: ocrResult.rows || [],
       worksheet_name: "",
       available_worksheets: [],
-      warnings,
+      warnings: [
+        ...(ocrResult.warnings || []),
+        "Extracted from scanned/image PDF using subscribed OCR.",
+      ],
+      date_format_hint: options.date_format_hint,
+    };
+  }
+
+  if (
+    lower.endsWith(".png") ||
+    lower.endsWith(".jpg") ||
+    lower.endsWith(".jpeg") ||
+    lower.endsWith(".webp")
+  ) {
+    if (!options.imageOcrExtractor) {
+      throw new Error(
+        "Statement image OCR is available for subscribed accounts only. Please upgrade your plan at /pricing."
+      );
+    }
+    const mimeType =
+      file.type ||
+      (lower.endsWith(".png")
+        ? "image/png"
+        : lower.endsWith(".webp")
+        ? "image/webp"
+        : "image/jpeg");
+    const ocrResult = await options.imageOcrExtractor([
+      { base64: arrayBufferToBase64(buffer), mime_type: mimeType },
+    ]);
+    return {
+      client_parsed: true,
+      original_filename: file.name,
+      content_type: mimeType,
+      file_size: file.size,
+      file_hash: fileHash,
+      headers: ocrResult.headers || [],
+      rows: ocrResult.rows || [],
+      worksheet_name: "",
+      available_worksheets: [],
+      warnings: [
+        ...(ocrResult.warnings || []),
+        "Extracted from statement image using subscribed OCR.",
+      ],
       date_format_hint: options.date_format_hint,
     };
   }

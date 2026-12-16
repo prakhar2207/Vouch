@@ -103,6 +103,18 @@ export async function uploadClientParsedStatement(
   return res.data.data;
 }
 
+export async function extractStatementImagesOcr(
+  companyId: string,
+  images: Array<{ base64: string; mime_type: string }>
+) {
+  const res = await api.post(
+    `${BASE}/extract-image/`,
+    { images },
+    { headers: headersFor(companyId) }
+  );
+  return res.data.data as { headers: string[]; rows: string[][]; warnings: string[] };
+}
+
 export async function confirmStatementMapping(companyId: string, reconId: string, payload: Record<string, any>) {
   const res = await api.post(`${BASE}/${reconId}/map-columns/`, payload, { headers: headersFor(companyId) });
   return res.data.data;

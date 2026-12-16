@@ -643,3 +643,54 @@ class CounterpartyStatementEndToEndTests(TestCase):
             ).status_code,
             404,
         )
+
+    def test_image_statement_ocr_requires_active_subscription(self):
+        import base64
+        from datetime import timedelta
+        from unittest.mock import patch
+        from django.utils import timezone
+        from apps.billing.models import Subscription, SubscriptionPlan
+        from apps.billing.services.entitlement_service import EntitlementService
+
+        EntitlementService.sync_default_plans()
+        png_1x1 = base64.b64encode(
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+        ).decode("ascii")
+
+        # 1. Unsubscribed account -> 403 subscription_required
+        unsub_res = self.client.post(
+            "/api/v1/accounting/statement-reconciliations/extract-image/",
+            {"images": [{"base64": png_1x1, "mime_type": "image/png"}]},
+            format="json",
+            HTTP_X_COMPANY_ID=str(self.company.id),
+        )
+        self.assertEqual(unsub_res.status_code, 403)
+        self.assertTrue(unsub_res.json().get("subscription_required"))
+
+        # 2. Subscribed account -> 200 extracted rows
+        plan = SubscriptionPlan.objects.get(id="starter_monthly")
+        Subscription.objects.create(
+            company=self.company,
+            user=self.owner,
+            plan=plan,
+            billing_interval="monthly",
+            status="active",
+            current_period_start=timezone.now(),
+            current_period_end=timezone.now() + timedelta(days=30),
+        )
+        with patch(
+            "apps.accounting.services.statement_parser_service.StatementParserService.extract_statement_table_from_images",
+            return_value={
+                "headers": ["Date", "Particulars", "Vch No", "Debit", "Credit"],
+                "rows": [["12/04/2026", "Supplier Bill", "BILL-1", "0.00", "15000.00"]],
+                "warnings": [],
+            },
+        ):
+            sub_res = self.client.post(
+                "/api/v1/accounting/statement-reconciliations/extract-image/",
+                {"images": [{"base64": png_1x1, "mime_type": "image/png"}]},
+                format="json",
+                HTTP_X_COMPANY_ID=str(self.company.id),
+            )
+        self.assertEqual(sub_res.status_code, 200)
+        self.assertEqual(len(sub_res.json()["data"]["rows"]), 1)

@@ -125,6 +125,7 @@ class StatementImportBatch(models.Model):
         ('PDF', 'PDF Statement'),
         ('XLSX', 'Excel (XLSX)'),
         ('CSV', 'CSV Statement'),
+        ('IMAGE', 'Statement Image (OCR)'),
         ('MANUAL', 'Manual Entry'),
     )
     IMPORT_STATUS_CHOICES = (

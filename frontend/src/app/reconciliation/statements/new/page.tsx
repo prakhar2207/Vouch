@@ -9,6 +9,7 @@ import { api } from "@/utils/api";
 import {
   confirmStatementMapping,
   createStatementReconciliation,
+  extractStatementImagesOcr,
   generateInternalStatement,
   ReconciliationType,
   runStatementMatching,
@@ -148,10 +149,15 @@ function NewStatementReconciliationInner() {
           const clientPayload = await parseStatementFileOnClient(file, {
             worksheet_name: worksheetName,
             date_format_hint: dateFormatHint,
+            imageOcrExtractor: (images) => extractStatementImagesOcr(activeCompanyId, images),
           });
           up = await uploadClientParsedStatement(activeCompanyId, currentReconId, clientPayload);
         } catch (clientErr: any) {
-          // Fallback to server-side upload/parsing if client-side parsing fails
+          const status = clientErr?.response?.status;
+          if (status === 403 || status === 400) {
+            throw clientErr;
+          }
+          // Fallback to server-side upload/parsing for non-OCR parsing errors
           up = await uploadStatementFile(activeCompanyId, currentReconId, file, {
             worksheet_name: worksheetName,
             date_format_hint: dateFormatHint,
@@ -321,7 +327,7 @@ function NewStatementReconciliationInner() {
                 onClick={() => setManualMode(false)}
                 className={`px-3 py-2 rounded-xl border text-xs font-semibold ${!manualMode ? "bg-primary text-primary-foreground border-primary" : "bg-background border-border"}`}
               >
-                Upload File (PDF / XLSX / CSV)
+                Upload File (PDF / XLSX / CSV / Image)
               </button>
               <button
                 type="button"
@@ -336,10 +342,10 @@ function NewStatementReconciliationInner() {
           {!manualMode ? (
             <div className="border-2 border-dashed border-border rounded-2xl p-6 text-center space-y-2">
               <FileUp className="w-8 h-8 mx-auto text-indigo-500" />
-              <div className="text-xs font-semibold">Upload Counterparty Statement (.pdf, .xlsx, .csv — max 50MB)</div>
+              <div className="text-xs font-semibold">Upload Counterparty Statement (.pdf, .xlsx, .csv, or .png/.jpg/.webp image — scanned PDF &amp; image OCR for subscribed accounts)</div>
               <input
                 type="file"
-                accept=".pdf,.xlsx,.csv"
+                accept=".pdf,.xlsx,.csv,.png,.jpg,.jpeg,.webp"
                 onChange={(e) => setFile(e.target.files?.[0] || null)}
                 className="text-xs mx-auto block"
               />

@@ -21,6 +21,7 @@ from apps.accounting.services.upload_security import (
 )
 
 ALLOWED_STATEMENT_EXTENSIONS = (".pdf", ".xlsx", ".csv")
+CLIENT_PARSED_STATEMENT_EXTENSIONS = (".pdf", ".xlsx", ".csv", ".png", ".jpg", ".jpeg", ".webp")
 PARSER_VERSION = "1.0.0"
 
 HEADER_ALIASES = {
@@ -580,3 +581,73 @@ class StatementParserService:
             )
 
         return lines, warnings, detected_opening, detected_closing
+
+    @staticmethod
+    def extract_statement_table_from_images(images: List[Tuple[bytes, str]]) -> Dict[str, Any]:
+        """
+        Uses Gemini Vision OCR to extract tabular statement rows from scanned PDF page images
+        or uploaded statement photos (for subscribed accounts).
+        """
+        import json as _json
+        api_key = getattr(settings, "GEMINI_API_KEY", None) or os.environ.get("GEMINI_API_KEY", "")
+        if not api_key:
+            raise UploadValidationError("OCR service is not configured on this server.")
+
+        try:
+            from google import genai
+            from google.genai import types
+            from apps.accounting.services.ocr_service import InvoiceOCRService
+        except Exception as exc:
+            raise UploadValidationError(f"OCR vision runtime unavailable: {exc}")
+
+        client = genai.Client(api_key=api_key)
+        models_to_try = InvoiceOCRService.get_candidate_models("printed")
+
+        prompt = (
+            "Extract the complete counterparty ledger / account statement table from these page image(s). "
+            "Return STRICT JSON only with keys: "
+            "{\"headers\": [\"Date\", \"Particulars\", \"Vch No\", \"Debit\", \"Credit\", \"Balance\"], "
+            "\"rows\": [[\"...\"]], \"warnings\": []}. "
+            "Preserve exact dates, invoice/voucher numbers, debit/credit amounts, and running balances row by row. "
+            "Include Opening Balance and Closing Balance rows if present. Do not invent rows."
+        )
+
+        contents: List[Any] = [
+            types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+            for img_bytes, mime_type in images
+        ]
+        contents.append(prompt)
+
+        last_err: Optional[Exception] = None
+        for model_name in models_to_try:
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.1,
+                    ),
+                )
+                resp_text = (response.text or "").strip()
+                if "```json" in resp_text:
+                    resp_text = resp_text.split("```json", 1)[1].split("```", 1)[0].strip()
+                elif "```" in resp_text:
+                    resp_text = resp_text.split("```", 1)[1].split("```", 1)[0].strip()
+                parsed = _json.loads(resp_text)
+                headers = [str(h or "").strip()[:120] for h in (parsed.get("headers") or [])[:50]]
+                rows = [
+                    ["" if c is None else str(c).strip()[:500] for c in r[:50]]
+                    for r in (parsed.get("rows") or [])
+                    if isinstance(r, list)
+                ]
+                warnings = [str(w)[:300] for w in (parsed.get("warnings") or [])[:10]]
+                if rows or headers:
+                    return {"headers": headers, "rows": rows, "warnings": warnings, "model_used": model_name}
+            except Exception as exc:
+                last_err = exc
+                continue
+
+        if last_err:
+            raise UploadValidationError(f"Could not extract statement table from image(s): {last_err}")
+        return {"headers": [], "rows": [], "warnings": ["No tabular statement rows detected in the uploaded image(s)."]}

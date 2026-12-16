@@ -7,6 +7,7 @@ from apps.accounting.statement_recon_views import (
     StatementExportPDFAPIView,
     StatementFinalizeAPIView,
     StatementGenerateInternalAPIView,
+    StatementImageExtractAPIView,
     StatementManualMatchAPIView,
     StatementMapColumnsAPIView,
     StatementMappingTemplateListAPIView,
@@ -25,6 +26,7 @@ from apps.accounting.statement_recon_views import (
 urlpatterns = [
     path("dashboard/", StatementReconDashboardAPIView.as_view(), name="stmt_recon_dashboard"),
     path("storage-health/", StatementStorageHealthAPIView.as_view(), name="stmt_recon_storage_health"),
+    path("extract-image/", StatementImageExtractAPIView.as_view(), name="stmt_recon_extract_image"),
     path("templates/", StatementMappingTemplateListAPIView.as_view(), name="stmt_recon_templates"),
     path("parties/<uuid:party_id>/history/", StatementPartyHistoryAPIView.as_view(), name="stmt_recon_party_history"),
     path("", StatementReconListCreateAPIView.as_view(), name="stmt_recon_list_create"),

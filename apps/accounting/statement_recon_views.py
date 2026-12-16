@@ -19,6 +19,7 @@ from apps.accounting.services.statement_export_service import StatementExportSer
 from apps.accounting.services.statement_matching_service import CounterpartyStatementMatchingService
 from apps.accounting.services.statement_parser_service import (
     ALLOWED_STATEMENT_EXTENSIONS,
+    CLIENT_PARSED_STATEMENT_EXTENSIONS,
     PARSER_VERSION,
     StatementParserService,
     detect_column_mapping,
@@ -515,7 +516,7 @@ class StatementUploadAPIView(APIView):
         else:
             raw_filename = str(request.data.get("original_filename") or "").strip()
             try:
-                ext = validate_upload_filename(raw_filename, ALLOWED_STATEMENT_EXTENSIONS)
+                ext = validate_upload_filename(raw_filename, CLIENT_PARSED_STATEMENT_EXTENSIONS)
                 file_size = int(request.data.get("file_size") or 0)
                 if file_size <= 0 or file_size > MAX_IMPORT_FILE_SIZE:
                     raise UploadValidationError("Invalid or oversized file_size for client-parsed statement.")
@@ -542,7 +543,15 @@ class StatementUploadAPIView(APIView):
                     _json.dumps({"filename": raw_filename, "headers": clean_headers, "rows": clean_rows}, sort_keys=True).encode("utf-8")
                 ).hexdigest()
 
-            file_type_map = {".pdf": "PDF", ".xlsx": "XLSX", ".csv": "CSV"}
+            file_type_map = {
+                ".pdf": "PDF",
+                ".xlsx": "XLSX",
+                ".csv": "CSV",
+                ".png": "IMAGE",
+                ".jpg": "IMAGE",
+                ".jpeg": "IMAGE",
+                ".webp": "IMAGE",
+            }
             col_map = detect_column_mapping(clean_headers) if clean_headers else {}
             stored = {
                 "original_filename": raw_filename[:255],
@@ -1284,6 +1293,99 @@ class StatementStorageHealthAPIView(APIView):
             return Response({"success": False, "error": "Unauthorized company."}, status=403)
         health = StatementStorageService.check_storage_health(company=company)
         return Response({"success": True, "data": health})
+
+
+class StatementImageExtractAPIView(APIView):
+    """
+    Subscription-gated OCR endpoint for extracting statement tables from
+    client-rendered scanned PDF page images or uploaded statement photos.
+    """
+    permission_classes = [IsAuthenticated, IsCompanyMember]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        import base64
+        company = get_authorized_company(request)
+        if not company:
+            return Response({"success": False, "error": "Unauthorized company."}, status=403)
+        denied = _require_write_role(request, company)
+        if denied:
+            return denied
+
+        from apps.billing.services.entitlement_service import EntitlementService
+        entitlements = EntitlementService.get_company_entitlements(company.id)
+        if not entitlements.get("has_paid_access"):
+            return Response(
+                {
+                    "success": False,
+                    "subscription_required": True,
+                    "upgrade_url": "/pricing",
+                    "error": (
+                        "Scanned PDF and image statement OCR is available for subscribed accounts only. "
+                        "Please upgrade your plan at /pricing or upload a text-based PDF, XLSX, or CSV."
+                    ),
+                },
+                status=403,
+            )
+
+        images_in = request.data.get("images") or []
+        if not isinstance(images_in, list) or len(images_in) == 0:
+            return Response({"success": False, "error": "No statement images provided."}, status=400)
+        if len(images_in) > 10:
+            return Response({"success": False, "error": "Maximum 10 page images allowed per extraction."}, status=400)
+
+        allowed_mimes = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
+        decoded_images = []
+        for idx, item in enumerate(images_in):
+            if not isinstance(item, dict):
+                return Response({"success": False, "error": f"Invalid image entry at index {idx}."}, status=400)
+            b64 = str(item.get("base64") or "").strip()
+            mime = str(item.get("mime_type") or "image/jpeg").split(";")[0].strip().lower()
+            if mime == "image/jpg":
+                mime = "image/jpeg"
+            if mime not in allowed_mimes:
+                return Response({"success": False, "error": f"Unsupported image MIME type '{mime}'."}, status=400)
+            if "," in b64:
+                b64 = b64.split(",", 1)[1]
+            try:
+                raw = base64.b64decode(b64)
+            except Exception:
+                return Response({"success": False, "error": f"Invalid base64 image payload at index {idx}."}, status=400)
+            if len(raw) == 0 or len(raw) > 10 * 1024 * 1024:
+                return Response({"success": False, "error": f"Image {idx + 1} must be between 1 byte and 10MB."}, status=400)
+            if mime == "image/png" and not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                return Response({"success": False, "error": "Invalid PNG signature."}, status=400)
+            if mime == "image/jpeg" and not raw.startswith(b"\xff\xd8\xff"):
+                return Response({"success": False, "error": "Invalid JPEG signature."}, status=400)
+            if mime == "image/webp" and not (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"):
+                return Response({"success": False, "error": "Invalid WebP signature."}, status=400)
+            decoded_images.append((raw, mime))
+
+        allowed, current_count, max_limit = EntitlementService.check_and_increment_usage(
+            company_id=company.id,
+            metric="ocr_fast_scans",
+            limit_key="ocr_fast_daily",
+        )
+        if not allowed:
+            return Response(
+                {
+                    "success": False,
+                    "quota_exceeded": True,
+                    "upgrade_url": "/pricing",
+                    "error": (
+                        f"Daily OCR quota exceeded ({current_count}/{max_limit} scans used today). "
+                        "Please upgrade your subscription plan at /pricing for higher scan limits."
+                    ),
+                },
+                status=403,
+            )
+
+        try:
+            extracted = StatementParserService.extract_statement_table_from_images(decoded_images)
+        except UploadValidationError as exc:
+            return Response({"success": False, "error": str(exc)}, status=400)
+
+        return Response({"success": True, "data": extracted}, status=200)
 
 
 class StatementMappingTemplateListAPIView(APIView):
