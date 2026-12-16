@@ -206,3 +206,18 @@ class Stage124UploadParserSecurityTests(TestCase):
         )
         self.assertEqual(resp_ok.status_code, 200)
         self.assertTrue(resp_ok.data.get("success"))
+
+    def test_pdf_mime_allowed_only_when_pdf_extension_explicitly_permitted(self):
+        from apps.accounting.services.upload_security import validate_upload_metadata
+
+        pdf_file = SimpleUploadedFile("statement.pdf", b"%PDF-1.4\n%%EOF", content_type="application/pdf")
+        self.assertEqual(validate_upload_metadata(pdf_file, (".pdf", ".xlsx", ".csv")), ".pdf")
+
+        # Still disallowed for spreadsheet-only importers
+        with self.assertRaises(UploadValidationError):
+            validate_upload_metadata(pdf_file, (".xlsx", ".csv"))
+
+        # Spoofed extension with application/pdf MIME is still rejected
+        spoofed_csv = SimpleUploadedFile("statement.csv", b"%PDF-1.4", content_type="application/pdf")
+        with self.assertRaises(UploadValidationError):
+            validate_upload_metadata(spoofed_csv, (".pdf", ".xlsx", ".csv"))

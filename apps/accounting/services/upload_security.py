@@ -71,8 +71,11 @@ def validate_upload_metadata(
         if declared_size > max_bytes:
             raise UploadValidationError(f"Uploaded file exceeds the {max_bytes // (1024 * 1024)}MB maximum limit.")
 
+    allowed_set = {e.lower() for e in allowed_extensions}
     content_type = (getattr(uploaded_file, "content_type", "") or "").split(";")[0].strip().lower()
     if content_type:
+        if content_type == "application/pdf" and ".pdf" in allowed_set and ext == ".pdf":
+            return ext
         if content_type in DISALLOWED_UPLOAD_MIME_TYPES or any(
             content_type.startswith(prefix) for prefix in DISALLOWED_UPLOAD_MIME_PREFIXES
         ):
