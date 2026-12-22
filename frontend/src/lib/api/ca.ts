@@ -209,6 +209,26 @@ export const caApi = {
     profileId: string,
     payload: { decision: string; reason?: string; reverification_days?: number }
   ) => api.post<CAProfile>(`/api/v1/ca/admin/verifications/${profileId}/review/`, payload).then((r) => r.data),
+  adminListProvisionedCAs: () =>
+    api.get<CAProfile[]>('/api/v1/ca/admin/provision/').then((r) => r.data),
+  adminProvisionCAProfile: (payload: {
+    email: string;
+    professional_name?: string;
+    icai_membership_number: string;
+    membership_category?: 'ACA' | 'FCA';
+    cop_status?: 'ACTIVE' | 'NONE' | 'EXPIRED';
+    cop_number?: string;
+  }) =>
+    api
+      .post<{
+        success: boolean;
+        user_created: boolean;
+        email_sent: boolean;
+        email_error?: string | null;
+        email: string;
+        profile: CAProfile;
+      }>('/api/v1/ca/admin/provision/', payload)
+      .then((r) => r.data),
 
   listPractices: () => api.get<CAPractice[]>('/api/v1/ca/practices/').then((r) => r.data),
   createPractice: (payload: Partial<CAPractice>) =>

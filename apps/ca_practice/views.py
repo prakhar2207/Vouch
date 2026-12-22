@@ -63,6 +63,11 @@ class CAProfileAPIView(APIView):
         return Response(CAProfileSerializer(profile).data, status=status.HTTP_200_OK)
 
     def post(self, request):
+        if not (getattr(request.user, 'is_staff', False) or getattr(request.user, 'is_superuser', False)):
+            return Response(
+                {'detail': 'CA profiles can only be created or assigned by a platform administrator.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         return self._upsert_profile(request, is_create=True)
 
     def patch(self, request):
@@ -111,6 +116,168 @@ class CAProfileEvidenceDownloadAPIView(APIView):
         if not profile or not profile.evidence_file:
             raise Http404('No verification evidence file found.')
         return FileResponse(profile.evidence_file.open('rb'), as_attachment=False)
+
+
+class AdminCAProvisionAPIView(APIView):
+    """
+    Platform Admin-only endpoint to create/assign a CA Profile to an email address
+    and send a login + password-reset email to that account.
+    """
+
+    permission_classes = [IsAuthenticated, IsPlatformCAReviewer]
+
+    def get(self, request):
+        profiles = CAProfile.objects.select_related('user', 'verified_by').order_by('-created_at')[:100]
+        return Response(CAProfileSerializer(profiles, many=True).data, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        import hashlib
+        from django.conf import settings
+        from django.contrib.auth.tokens import default_token_generator
+        from django.db import transaction
+        from django.utils import timezone
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+        from apps.accounts.models import User
+        from apps.notifications.email_service import EmailService
+
+        email = str(request.data.get('email') or '').strip().lower()
+        if not email or '@' not in email:
+            return Response({'detail': 'A valid email address is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        icai_number = str(request.data.get('icai_membership_number') or '').strip()
+        if not icai_number.isdigit() or len(icai_number) != 6:
+            return Response(
+                {'detail': 'ICAI Membership Number must be a valid 6-digit number.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        professional_name = str(request.data.get('professional_name') or '').strip()
+        membership_category = str(request.data.get('membership_category') or 'ACA').strip().upper()
+        if membership_category not in ('ACA', 'FCA'):
+            membership_category = 'ACA'
+        cop_status = str(request.data.get('cop_status') or 'ACTIVE').strip().upper()
+        if cop_status not in ('NONE', 'ACTIVE', 'EXPIRED'):
+            cop_status = 'ACTIVE'
+        cop_number = str(request.data.get('cop_number') or '').strip()
+
+        with transaction.atomic():
+            user = User.objects.filter(email__iexact=email).first()
+            user_created = False
+            if not user:
+                user_created = True
+                display_name = professional_name or email.split('@')[0]
+                name_parts = display_name.split(None, 1)
+                first_name = name_parts[0][:150]
+                last_name = name_parts[1][:150] if len(name_parts) > 1 else ''
+                user = User(
+                    email=email,
+                    first_name=first_name,
+                    last_name=last_name,
+                    role='CA',
+                    email_verified=True,
+                    is_active=True,
+                )
+                user.set_unusable_password()
+                user.save()
+
+            if not professional_name:
+                full = f"{user.first_name} {user.last_name}".strip()
+                professional_name = full or email.split('@')[0]
+
+            conflict = CAProfile.objects.filter(icai_membership_number=icai_number).exclude(user=user).exists()
+            if conflict:
+                return Response(
+                    {'detail': f'ICAI Membership Number {icai_number} is already assigned to another CA profile.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            now = timezone.now()
+            profile = CAProfile.objects.filter(user=user).first()
+            prev_status = profile.verification_status if profile else ''
+            if profile:
+                profile.professional_name = professional_name
+                profile.icai_membership_number = icai_number
+                profile.membership_category = membership_category
+                profile.cop_status = cop_status
+                profile.cop_number = cop_number
+                profile.contact_email = email
+                profile.verification_status = 'VERIFIED'
+                profile.verification_method = 'MANUAL_EVIDENCE_REVIEW'
+                profile.verification_date = now
+                profile.verified_by = request.user
+                profile.last_verification_check = now
+                profile.rejection_reason = ''
+                profile.suspension_reason = ''
+                profile.save()
+            else:
+                profile = CAProfile.objects.create(
+                    user=user,
+                    professional_name=professional_name,
+                    icai_membership_number=icai_number,
+                    membership_category=membership_category,
+                    cop_status=cop_status,
+                    cop_number=cop_number,
+                    contact_email=email,
+                    verification_status='VERIFIED',
+                    verification_method='MANUAL_EVIDENCE_REVIEW',
+                    verification_date=now,
+                    verified_by=request.user,
+                    last_verification_check=now,
+                )
+
+            CAVerificationRecord.objects.create(
+                ca_profile=profile,
+                ca_user=user,
+                action='APPROVED',
+                previous_status=prev_status,
+                new_status='VERIFIED',
+                verification_method='MANUAL_EVIDENCE_REVIEW',
+                reviewer=request.user,
+                reason='Provisioned and verified by platform administrator.',
+            )
+            CAActivityLog.objects.create(
+                actor=request.user,
+                target_ca_profile=profile,
+                action='ADMIN_PROVISIONED',
+                status_before=prev_status,
+                status_after='VERIFIED',
+                reason='Platform administrator created/assigned CA profile.',
+                metadata={'email': email, 'user_created': user_created},
+            )
+
+        # Dispatch login & password-reset link to the provisioned CA's email
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = default_token_generator.make_token(user)
+        frontend_url = getattr(settings, 'FRONTEND_URL', 'https://srilekh.com').rstrip('/')
+        reset_url = f"{frontend_url}/reset-password?uid={uid}&token={token}"
+        login_url = f"{frontend_url}/login"
+        idem_key = hashlib.sha256(f"ca-provision:{user.pk}:{int(now.timestamp())}".encode('utf-8')).hexdigest()[:32]
+
+        email_sent = False
+        email_error = None
+        try:
+            email_sent, _, email_error = EmailService.send_ca_provisioned_email(
+                to_email=user.email,
+                reset_url=reset_url,
+                login_url=login_url,
+                professional_name=profile.professional_name,
+                idempotency_key=idem_key,
+            )
+        except Exception as exc:
+            email_error = str(exc)
+
+        return Response(
+            {
+                'success': True,
+                'user_created': user_created,
+                'email_sent': bool(email_sent),
+                'email_error': email_error,
+                'email': user.email,
+                'profile': CAProfileSerializer(profile).data,
+            },
+            status=status.HTTP_201_CREATED if user_created else status.HTTP_200_OK,
+        )
 
 
 class CAVerificationHistoryAPIView(APIView):

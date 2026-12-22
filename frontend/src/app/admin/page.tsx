@@ -1,5 +1,6 @@
 "use client";
 import { API_BASE_URL, performLogout } from "@/utils/api";
+import { caApi } from "@/lib/api/ca";
 import LogoutConfirmModal from "@/components/modals/LogoutConfirmModal";
 import React, { useState, useEffect, useCallback } from "react";
 import axios from "axios";
@@ -87,6 +88,44 @@ export default function SuperadminPortalPage() {
   const [isAuthorized, setIsAuthorized] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Admin CA Profile Provisioning State
+  const [caEmail, setCaEmail] = useState("");
+  const [caName, setCaName] = useState("");
+  const [caIcai, setCaIcai] = useState("");
+  const [caCategory, setCaCategory] = useState<"ACA" | "FCA">("ACA");
+  const [caCopStatus, setCaCopStatus] = useState<"ACTIVE" | "NONE">("ACTIVE");
+  const [caProvisioning, setCaProvisioning] = useState(false);
+
+  const handleProvisionCA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!caEmail.trim() || !caIcai.trim()) {
+      toast.error("Missing Fields", "CA Email and 6-digit ICAI Membership Number are required.");
+      return;
+    }
+    setCaProvisioning(true);
+    try {
+      const res = await caApi.adminProvisionCAProfile({
+        email: caEmail.trim(),
+        professional_name: caName.trim() || undefined,
+        icai_membership_number: caIcai.trim(),
+        membership_category: caCategory,
+        cop_status: caCopStatus,
+      });
+      if (res.email_sent) {
+        toast.success("CA Profile Provisioned", `CA Profile ${res.user_created ? "created" : "assigned"} for ${res.email}. Login & password-reset email sent.`);
+      } else {
+        toast.warning("CA Profile Provisioned", `CA Profile ${res.user_created ? "created" : "assigned"} for ${res.email}, but email failed: ${res.email_error || "unknown error"}`);
+      }
+      setCaEmail("");
+      setCaName("");
+      setCaIcai("");
+    } catch (err: any) {
+      toast.error("Provisioning Failed", err?.response?.data?.detail || "Failed to provision CA Profile.");
+    } finally {
+      setCaProvisioning(false);
+    }
+  };
 
   // Data states
   const [metrics, setMetrics] = useState<MetricsData | null>(null);
@@ -514,6 +553,93 @@ export default function SuperadminPortalPage() {
               <ExternalLink className="w-3 h-3 text-muted-foreground ml-0.5" />
             </a>
           </div>
+        </div>
+
+        {/* Provision / Assign CA Profile (Admin Only) */}
+        <div className="bg-card border border-border rounded-2xl p-5 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-primary" />
+                <span>Provision / Assign CA Profile</span>
+              </h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Only administrators can create or assign CA Profiles. The target email receives a login &amp; password-reset link.
+              </p>
+            </div>
+            <Link
+              href="/ca/admin/verifications"
+              className="text-xs font-semibold text-primary hover:underline"
+            >
+              Review Existing CA Profiles →
+            </Link>
+          </div>
+          <form onSubmit={handleProvisionCA} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+            <div className="lg:col-span-2">
+              <label className="block text-[11px] font-semibold text-muted-foreground mb-1">CA Email *</label>
+              <input
+                type="email"
+                required
+                value={caEmail}
+                onChange={(e) => setCaEmail(e.target.value)}
+                placeholder="ca.partner@firm.com"
+                className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-muted-foreground mb-1">Full Name</label>
+              <input
+                type="text"
+                value={caName}
+                onChange={(e) => setCaName(e.target.value)}
+                placeholder="CA Rajesh Sharma"
+                className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-muted-foreground mb-1">ICAI No. (6 digits) *</label>
+              <input
+                type="text"
+                required
+                pattern="\d{6}"
+                maxLength={6}
+                value={caIcai}
+                onChange={(e) => setCaIcai(e.target.value)}
+                placeholder="123456"
+                className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-muted-foreground mb-1">Category / CoP</label>
+              <div className="flex gap-1.5">
+                <select
+                  value={caCategory}
+                  onChange={(e) => setCaCategory(e.target.value as "ACA" | "FCA")}
+                  className="w-1/2 px-2 py-2 rounded-xl border border-border bg-background text-xs"
+                >
+                  <option value="ACA">ACA</option>
+                  <option value="FCA">FCA</option>
+                </select>
+                <select
+                  value={caCopStatus}
+                  onChange={(e) => setCaCopStatus(e.target.value as "ACTIVE" | "NONE")}
+                  className="w-1/2 px-2 py-2 rounded-xl border border-border bg-background text-xs"
+                >
+                  <option value="ACTIVE">CoP Active</option>
+                  <option value="NONE">No CoP</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <button
+                type="submit"
+                disabled={caProvisioning}
+                className="w-full px-3 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                {caProvisioning ? "Provisioning..." : "Assign CA & Email"}
+              </button>
+            </div>
+          </form>
         </div>
 
         {/* Top KPI Metrics Cards */}

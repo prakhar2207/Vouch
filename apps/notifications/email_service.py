@@ -356,6 +356,33 @@ class EmailService:
         )
 
     @classmethod
+    def send_ca_provisioned_email(
+        cls,
+        to_email: str,
+        reset_url: str,
+        login_url: str,
+        professional_name: str = "",
+        idempotency_key: Optional[str] = None,
+    ) -> Tuple[bool, Optional[EmailDeliveryLog], Optional[str]]:
+        """Sends login and password-reset link when an admin provisions a CA Profile."""
+        subject = "Your SriLekh CA Profile & Workspace Access — Login & Set Password"
+        context = {
+            'subject': subject,
+            'email': to_email,
+            'reset_url': reset_url,
+            'login_url': login_url,
+            'professional_name': professional_name,
+        }
+        return cls.send_email(
+            to_email=to_email,
+            subject=subject,
+            template_name="password_reset",
+            context=context,
+            email_type='PASSWORD_RESET',
+            idempotency_key=idempotency_key,
+        )
+
+    @classmethod
     def send_password_changed_email(
         cls,
         to_email: str,

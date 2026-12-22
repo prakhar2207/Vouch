@@ -17,6 +17,7 @@ import { useAccountingPeriod } from "@/context/PeriodContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useRole } from "@/hooks/useRole";
 import { useBillingEntitlements } from "@/hooks/useBillingEntitlements";
+import { caApi } from "@/lib/api/ca";
 import {
   Calendar,
   Building2,
@@ -120,6 +121,28 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       router.replace("/admin");
     }
   }, [user, router]);
+
+  const [hasVerifiedCAProfile, setHasVerifiedCAProfile] = useState(false);
+  useEffect(() => {
+    if (!user) {
+      setHasVerifiedCAProfile(false);
+      return;
+    }
+    let active = true;
+    caApi
+      .getContext()
+      .then((ctx) => {
+        if (active) {
+          setHasVerifiedCAProfile(Boolean(ctx?.has_ca_profile && ctx?.is_verified_ca));
+        }
+      })
+      .catch(() => {
+        if (active) setHasVerifiedCAProfile(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   // Cleanup timeout on unmount
   useEffect(() => {
@@ -1103,14 +1126,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <span>CA Access Requests</span>
                     </Link>
                   )}
-                  <Link
-                    href="/ca"
-                    onClick={() => setIsUserMenuOpen(false)}
-                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-foreground hover:bg-muted/70 transition-colors"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-primary" />
-                    <span>CA Practice Workspace</span>
-                  </Link>
+                  {hasVerifiedCAProfile && (
+                    <Link
+                      href="/ca"
+                      onClick={() => setIsUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-foreground hover:bg-muted/70 transition-colors"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-primary" />
+                      <span>CA Practice Workspace</span>
+                    </Link>
+                  )}
                   <Link
                     href={!billingLoading && !billingEntitlements?.has_paid_access ? (trialEligible ? "/pricing?trial=1" : "/pricing") : "/settings/billing"}
                     onClick={() => setIsUserMenuOpen(false)}

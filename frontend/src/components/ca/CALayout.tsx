@@ -108,6 +108,29 @@ export function CALayout({ children, selectedPracticeId, onPracticeChange, activ
     (context?.verification_status && STATUS_BADGE[context.verification_status]) ||
     'bg-zinc-500/10 text-zinc-600 dark:text-zinc-300 border-zinc-500/30';
 
+  const isAdminVerificationRoute = pathname.startsWith('/ca/admin');
+  if (context && (!context.has_ca_profile || !context.is_verified_ca) && !(isReviewer && isAdminVerificationRoute)) {
+    return (
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-card border border-border rounded-2xl p-6 text-center space-y-4 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mx-auto text-amber-500">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h1 className="text-lg font-bold">CA Profile Required</h1>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            The CA Practice Workspace is only accessible from an active CA Profile created or assigned by a Platform Administrator.
+          </p>
+          <Link
+            href="/dashboard"
+            className="inline-flex items-center justify-center px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity"
+          >
+            Return to Dashboard
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col md:flex-row">
       {/* CA Sidebar */}

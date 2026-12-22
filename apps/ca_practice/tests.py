@@ -97,47 +97,84 @@ class CAPhase1TestSuite(TestCase):
         self.assertEqual(self.client.get('/api/v1/ca/profile/').status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(self.client.get('/api/v1/ca/practices/').status_code, status.HTTP_401_UNAUTHORIZED)
 
-    def test_a2_submit_ca_application_starts_pending_even_if_client_sends_verified(self):
+    def test_a2_non_admin_cannot_self_create_ca_profile(self):
         self.client.force_authenticate(user=self.ca_user)
         resp = self.client.post(
             '/api/v1/ca/profile/',
             {
+                'professional_name': 'CA Self Signup Blocked',
+                'icai_membership_number': '654321',
+            },
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(CAProfile.objects.filter(user=self.ca_user).exists())
+
+    def test_a3_admin_provision_creates_verified_ca_profile_and_sends_reset_email(self):
+        from django.core import mail
+
+        mail.outbox.clear()
+        # Non-admin cannot provision
+        self.client.force_authenticate(user=self.ca_user)
+        denied = self.client.post(
+            '/api/v1/ca/admin/provision/',
+            {'email': 'new.ca@firm.com', 'icai_membership_number': '654321'},
+            format='json',
+        )
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Platform admin provisions CA profile for new email
+        self.client.force_authenticate(user=self.reviewer)
+        resp = self.client.post(
+            '/api/v1/ca/admin/provision/',
+            {
+                'email': 'new.ca@firm.com',
                 'professional_name': 'CA Rajesh Sharma',
                 'icai_membership_number': '654321',
-                'membership_category': 'FELLOW',
+                'membership_category': 'FCA',
                 'cop_status': 'ACTIVE',
-                'verification_status': 'VERIFIED',  # Spoof attempt
             },
             format='json',
         )
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(resp.data['verification_status'], 'PENDING_VERIFICATION')
-        profile = CAProfile.objects.get(user=self.ca_user)
-        self.assertEqual(profile.verification_status, 'PENDING_VERIFICATION')
+        self.assertTrue(resp.data['user_created'])
+        self.assertTrue(resp.data['email_sent'])
+        self.assertEqual(resp.data['profile']['verification_status'], 'VERIFIED')
 
-    def test_a3_invalid_icai_number_rejected(self):
-        self.client.force_authenticate(user=self.ca_user)
-        resp = self.client.post(
-            '/api/v1/ca/profile/',
-            {'professional_name': 'CA Bad', 'icai_membership_number': '12AB'},
-            format='json',
-        )
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        provisioned_user = User.objects.get(email='new.ca@firm.com')
+        self.assertFalse(provisioned_user.has_usable_password())
+        self.assertTrue(CAProfile.objects.filter(user=provisioned_user, verification_status='VERIFIED').exists())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('new.ca@firm.com', mail.outbox[0].to)
+        self.assertIn('/reset-password?', mail.outbox[0].body)
 
-    def test_a4_duplicate_icai_number_blocked(self):
+    def test_a4_invalid_and_duplicate_icai_number_rejected_on_admin_provision(self):
         self._create_verified_ca(self.ca_user, icai_num='111222')
-        self.client.force_authenticate(user=self.ca_user_2)
-        resp = self.client.post(
-            '/api/v1/ca/profile/',
-            {'professional_name': 'CA Duplicate', 'icai_membership_number': '111222'},
+        self.client.force_authenticate(user=self.reviewer)
+        bad = self.client.post(
+            '/api/v1/ca/admin/provision/',
+            {'email': 'bad.icai@firm.com', 'icai_membership_number': '12AB'},
             format='json',
         )
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_a5_evidence_upload_and_authenticated_download(self):
+        dup = self.client.post(
+            '/api/v1/ca/admin/provision/',
+            {'email': 'dup.icai@firm.com', 'icai_membership_number': '111222'},
+            format='json',
+        )
+        self.assertEqual(dup.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_a5_evidence_upload_and_authenticated_download_on_assigned_profile(self):
+        CAProfile.objects.create(
+            user=self.ca_user,
+            professional_name='CA Evidence',
+            icai_membership_number='333444',
+            verification_status='PENDING_VERIFICATION',
+        )
         self.client.force_authenticate(user=self.ca_user)
         fake_pdf = SimpleUploadedFile('icai_cert.pdf', b'%PDF-1.4 test content', content_type='application/pdf')
-        resp = self.client.post(
+        resp = self.client.patch(
             '/api/v1/ca/profile/',
             {
                 'professional_name': 'CA Evidence',
@@ -146,7 +183,7 @@ class CAPhase1TestSuite(TestCase):
             },
             format='multipart',
         )
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(resp.data['has_evidence_file'])
         dl = self.client.get('/api/v1/ca/profile/evidence/')
         self.assertEqual(dl.status_code, status.HTTP_200_OK)

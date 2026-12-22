@@ -1,6 +1,7 @@
 from django.urls import path
 
 from apps.ca_practice.views import (
+    AdminCAProvisionAPIView,
     AdminCAVerificationEvidenceDownloadAPIView,
     AdminCAVerificationListAPIView,
     AdminCAVerificationReviewAPIView,
@@ -70,6 +71,7 @@ urlpatterns = [
     path('profile/', CAProfileAPIView.as_view(), name='ca_profile'),
     path('profile/evidence/', CAProfileEvidenceDownloadAPIView.as_view(), name='ca_profile_evidence'),
     path('verification-history/', CAVerificationHistoryAPIView.as_view(), name='ca_verification_history'),
+    path('admin/provision/', AdminCAProvisionAPIView.as_view(), name='ca_admin_provision'),
     path('admin/verifications/', AdminCAVerificationListAPIView.as_view(), name='ca_admin_verifications'),
     path('admin/verifications/<uuid:profile_id>/review/', AdminCAVerificationReviewAPIView.as_view(), name='ca_admin_verification_review'),
     path('admin/verifications/<uuid:profile_id>/evidence/', AdminCAVerificationEvidenceDownloadAPIView.as_view(), name='ca_admin_verification_evidence'),

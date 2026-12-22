@@ -35,7 +35,7 @@ export default function CAOverviewPage() {
         if (!active) return;
         setContext(ctx);
         if (!ctx.has_ca_profile || !ctx.is_verified_ca) {
-          router.replace('/ca/onboarding');
+          setError('CA Practice Workspace is only accessible from an admin-assigned CA Profile.');
           return;
         }
         const practiceList = await caApi.listPractices();
