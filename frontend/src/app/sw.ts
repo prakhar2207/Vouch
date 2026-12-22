@@ -41,7 +41,13 @@ const accountingCustomCaching: RuntimeCaching[] = [
         url,
         hasAuthorizationHeader: Boolean(request.headers.get("Authorization")),
       }),
-    handler: new NetworkOnly(),
+    handler: new NetworkOnly({
+      plugins: [
+        {
+          handlerDidError: async () => Response.error(),
+        },
+      ],
+    }),
   },
 
   // 0. Navigation / Documents (NetworkFirst with short timeout + offline fallback)

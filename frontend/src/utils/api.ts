@@ -138,11 +138,15 @@ function getCleanEndpoint(url?: string): string {
 }
 
 let csrfBootstrapPromise: Promise<string | undefined> | null = null;
+let csrfFailureCooldownUntil = 0;
 
 export async function ensureCsrfToken(): Promise<string | undefined> {
   if (isCapacitorNative()) return undefined;
   const existing = getCsrfToken();
   if (existing) return existing;
+  if (Date.now() < csrfFailureCooldownUntil) {
+    return undefined;
+  }
   if (
     typeof navigator !== 'undefined' &&
     !navigator.onLine
@@ -167,11 +171,13 @@ export async function ensureCsrfToken(): Promise<string | undefined> {
       });
       const token = res.data?.csrf_token;
       if (token) {
+        csrfFailureCooldownUntil = 0;
         setCsrfToken(token);
         return token;
       }
     } catch {
-      // Non-fatal if offline or endpoint unreachable
+      // Cool down briefly on network/429 failures to prevent retry storms
+      csrfFailureCooldownUntil = Date.now() + 5_000;
     } finally {
       csrfBootstrapPromise = null;
     }
@@ -184,6 +190,7 @@ export async function ensureCsrfToken(): Promise<string | undefined> {
 // Shared in-flight refresh promise mutex across all callers
 // ---------------------------------------------------------------------------
 let refreshPromise: Promise<boolean> | null = null;
+let refreshFailureCooldownUntil = 0;
 
 export async function ensureValidSession(forceRefresh = false): Promise<boolean> {
   if (typeof window === 'undefined') {
@@ -221,6 +228,9 @@ export async function ensureValidSession(forceRefresh = false): Promise<boolean>
 
   if (refreshPromise) {
     return await refreshPromise;
+  }
+  if (Date.now() < refreshFailureCooldownUntil) {
+    return false;
   }
 
   const startEpoch = getAuthEpoch();
@@ -267,6 +277,7 @@ export async function ensureValidSession(forceRefresh = false): Promise<boolean>
         refreshExpiresAt: res.data?.refresh_expires_at,
         user: res.data?.user,
       });
+      refreshFailureCooldownUntil = 0;
       return true;
     } catch (err: unknown) {
       const axiosErr = err as AxiosError;
@@ -282,6 +293,10 @@ export async function ensureValidSession(forceRefresh = false): Promise<boolean>
         axiosErr?.code === 'ECONNABORTED' ||
         axiosErr?.message?.toLowerCase().includes('timeout') ||
         axiosErr?.message?.toLowerCase().includes('network');
+
+      if (isNetworkError || axiosErr?.response?.status === 429) {
+        refreshFailureCooldownUntil = Date.now() + 10_000;
+      }
 
       if (
         !isNetworkError &&
