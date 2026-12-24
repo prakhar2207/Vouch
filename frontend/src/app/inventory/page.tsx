@@ -269,7 +269,13 @@ export default function InventoryPage() {
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight bg-gradient-to-r from-foreground to-foreground/70 bg-clip-text text-transparent">Inventory</h1>
             <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">Manage your products and stock</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Link
+              href="/inventory/manufacturing"
+              className="bg-card hover:bg-muted text-foreground border border-border/70 px-3.5 py-2 sm:py-2.5 rounded-xl shadow-xs transition-colors text-xs sm:text-sm font-semibold whitespace-nowrap flex items-center gap-1.5"
+            >
+              <span>Manufacturing &amp; BOM</span>
+            </Link>
             <Link 
               href="/import?type=inventory" 
               className="bg-card hover:bg-muted text-foreground border border-border/70 px-3.5 py-2 sm:py-2.5 rounded-xl shadow-xs transition-colors text-xs sm:text-sm font-semibold whitespace-nowrap flex items-center gap-1.5"

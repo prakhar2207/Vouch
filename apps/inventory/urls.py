@@ -16,6 +16,13 @@ from .views import (
     InventoryItemAnalyticsAPIView,
     BulkUpdateMinStockAPIView
 )
+from .manufacturing_views import (
+    BOMDetailView,
+    BOMListCreateView,
+    ManufacturingJournalCancelView,
+    ManufacturingJournalDetailView,
+    ManufacturingJournalListCreateView,
+)
 
 urlpatterns = [
     path('products/<uuid:company_id>/', ProductListView.as_view(), name='product_list'),
@@ -33,4 +40,9 @@ urlpatterns = [
     path('price-list-jobs/<uuid:company_id>/<uuid:job_id>/', PriceListJobDetailAPIView.as_view(), name='price_list_job_detail'),
     path('price-list-jobs/<uuid:company_id>/<uuid:job_id>/commit/', PriceListJobCommitAPIView.as_view(), name='price_list_job_commit'),
     path('combine-items/<uuid:company_id>/', CombineInventoryItemsAPIView.as_view(), name='combine_inventory_items'),
+    path('boms/<uuid:company_id>/', BOMListCreateView.as_view(), name='bom_list_create'),
+    path('boms/<uuid:company_id>/<uuid:bom_id>/', BOMDetailView.as_view(), name='bom_detail'),
+    path('manufacturing/<uuid:company_id>/', ManufacturingJournalListCreateView.as_view(), name='manufacturing_list_create'),
+    path('manufacturing/<uuid:company_id>/<uuid:journal_id>/', ManufacturingJournalDetailView.as_view(), name='manufacturing_detail'),
+    path('manufacturing/<uuid:company_id>/<uuid:journal_id>/cancel/', ManufacturingJournalCancelView.as_view(), name='manufacturing_cancel'),
 ]

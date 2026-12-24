@@ -276,3 +276,125 @@ class PriceHistory(models.Model):
     def __str__(self):
         return f"{self.product.name}: ₹{self.old_selling_price} -> ₹{self.new_selling_price}"
 
+
+class BillOfMaterials(models.Model):
+    """Tally-grade Bill of Materials (BOM) recipe mapping Raw Materials to a Finished Good."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='boms')
+    finished_product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='boms')
+    name = models.CharField(max_length=150)
+    output_quantity = models.DecimalField(max_digits=15, decimal_places=4, default=Decimal('1.0000'))
+    is_default = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
+    notes = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('company', 'finished_product', 'name')
+        indexes = [
+            models.Index(fields=['company', 'finished_product', 'is_active']),
+        ]
+
+    def __str__(self):
+        return f"{self.finished_product.name} — {self.name} (Out: {self.output_quantity})"
+
+
+class BillOfMaterialsItem(models.Model):
+    """Raw material component required by a BillOfMaterials."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    bom = models.ForeignKey(BillOfMaterials, on_delete=models.CASCADE, related_name='items')
+    raw_material = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='used_in_boms')
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, null=True, blank=True, related_name='bom_items')
+    quantity = models.DecimalField(max_digits=15, decimal_places=4)
+    scrap_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
+
+    class Meta:
+        unique_together = ('bom', 'raw_material')
+
+    def __str__(self):
+        return f"{self.bom.name}: {self.raw_material.name} x {self.quantity}"
+
+
+class ManufacturingJournal(models.Model):
+    """
+    Atomic Tally-equivalent Manufacturing Journal (Stock Journal) converting Raw Materials
+    + Factory Overheads into Finished Goods (+ optional By-Products/Scrap).
+    """
+    STATUS_CHOICES = (
+        ('POSTED', 'Posted'),
+        ('CANCELLED', 'Cancelled'),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='manufacturing_journals')
+    journal_number = models.CharField(max_length=50)
+    date = models.DateField(db_index=True)
+    bom = models.ForeignKey(BillOfMaterials, on_delete=models.SET_NULL, null=True, blank=True, related_name='manufacturing_runs')
+    finished_product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='manufacturing_outputs')
+    destination_warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name='manufacturing_destinations')
+    quantity_produced = models.DecimalField(max_digits=15, decimal_places=4)
+
+    raw_material_cost = models.DecimalField(max_digits=15, decimal_places=2, default=Decimal('0.00'))
+    additional_cost = models.DecimalField(max_digits=15, decimal_places=2, default=Decimal('0.00'))
+    byproduct_credit = models.DecimalField(max_digits=15, decimal_places=2, default=Decimal('0.00'))
+    total_effective_cost = models.DecimalField(max_digits=15, decimal_places=2, default=Decimal('0.00'))
+    effective_unit_cost = models.DecimalField(max_digits=15, decimal_places=4, default=Decimal('0.0000'))
+
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='POSTED', db_index=True)
+    voucher_id = models.UUIDField(null=True, blank=True, db_index=True)
+    finished_inventory_entry = models.ForeignKey(
+        InventoryEntry, on_delete=models.SET_NULL, null=True, blank=True, related_name='manufactured_journals'
+    )
+    batch_number = models.CharField(max_length=100, blank=True, default='')
+    expiry_date = models.DateField(null=True, blank=True)
+    narration = models.TextField(blank=True, default='')
+
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_manufacturing_journals')
+    cancelled_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='cancelled_manufacturing_journals')
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('company', 'journal_number')
+        ordering = ['-date', '-created_at']
+        indexes = [
+            models.Index(fields=['company', 'date', 'status']),
+            models.Index(fields=['company', 'finished_product']),
+        ]
+
+    def __str__(self):
+        return f"{self.journal_number}: {self.finished_product.name} x {self.quantity_produced} ({self.status})"
+
+
+class ManufacturingConsumptionLine(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    journal = models.ForeignKey(ManufacturingJournal, on_delete=models.CASCADE, related_name='consumptions')
+    raw_material = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='manufacturing_consumptions')
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name='manufacturing_consumptions')
+    quantity = models.DecimalField(max_digits=15, decimal_places=4)
+    rate = models.DecimalField(max_digits=15, decimal_places=2)
+    total_cost = models.DecimalField(max_digits=15, decimal_places=2)
+    inventory_entry = models.ForeignKey(InventoryEntry, on_delete=models.SET_NULL, null=True, blank=True)
+
+
+class ManufacturingByProductLine(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    journal = models.ForeignKey(ManufacturingJournal, on_delete=models.CASCADE, related_name='byproducts')
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='manufacturing_byproducts')
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name='manufacturing_byproducts')
+    quantity = models.DecimalField(max_digits=15, decimal_places=4)
+    cost_allocation_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
+    rate = models.DecimalField(max_digits=15, decimal_places=2)
+    total_value = models.DecimalField(max_digits=15, decimal_places=2)
+    inventory_entry = models.ForeignKey(InventoryEntry, on_delete=models.SET_NULL, null=True, blank=True)
+
+
+class ManufacturingAdditionalCostLine(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    journal = models.ForeignKey(ManufacturingJournal, on_delete=models.CASCADE, related_name='additional_costs')
+    expense_ledger = models.ForeignKey('ledgers.Ledger', on_delete=models.PROTECT, related_name='manufacturing_overhead_credits')
+    description = models.CharField(max_length=200, blank=True, default='')
+    amount = models.DecimalField(max_digits=15, decimal_places=2)
+
