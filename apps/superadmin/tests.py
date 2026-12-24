@@ -109,3 +109,53 @@ class SuperadminCompanyDeletionTestCase(TestCase):
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data["deleted_count"], 0)
         self.assertEqual(len(res.data["skipped"]), 2)
+
+    def test_admin_invitation_and_promotional_email_broadcast(self):
+        from django.core import mail
+
+        mail.outbox.clear()
+        # Non-admin blocked
+        self.client.force_authenticate(user=self.regular_user)
+        self.assertEqual(
+            self.client.post("/api/v1/superadmin/emails/invite/", {"email": "new@firm.com"}, format="json").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post("/api/v1/superadmin/emails/promote/", {"subject": "Hi", "message": "Body"}, format="json").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Admin sends invitation email to new user
+        self.client.force_authenticate(user=self.superadmin)
+        inv = self.client.post(
+            "/api/v1/superadmin/emails/invite/",
+            {"email": "invitee@firm.com", "name": "Ramesh", "custom_message": "Join us on SriLekh!"},
+            format="json",
+        )
+        self.assertEqual(inv.status_code, status.HTTP_200_OK)
+        self.assertTrue(inv.data["email_sent"])
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("invitee@firm.com", mail.outbox[0].to)
+        self.assertIn("/register?email=invitee%40firm.com", mail.outbox[0].body)
+
+        # Admin sends promotional broadcast to every active user
+        mail.outbox.clear()
+        inactive_user = User.objects.create_user(email="inactive@example.com", password="StrongPassword@123", is_active=False)
+        promo = self.client.post(
+            "/api/v1/superadmin/emails/promote/",
+            {
+                "subject": "New Statement Matcher Live",
+                "headline": "Reconcile Faster",
+                "message": "Try the new Counterparty Statement Matcher today.",
+                "cta_label": "Open SriLekh",
+                "cta_url": "https://srilekh.com/login",
+                "only_active": True,
+            },
+            format="json",
+        )
+        self.assertEqual(promo.status_code, status.HTTP_200_OK)
+        self.assertEqual(promo.data["total_recipients"], 2)
+        self.assertEqual(promo.data["sent_count"], 2)
+        sent_to = {addr for m in mail.outbox for addr in m.to}
+        self.assertEqual(sent_to, {"superadmin@example.com", "regular@example.com"})
+        self.assertNotIn(inactive_user.email, sent_to)

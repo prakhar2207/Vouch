@@ -1,0 +1,24 @@
+{% extends "emails/base_email.html" %}
+
+{% block content %}
+<div style="text-align: center; margin-bottom: 24px;">
+    <span class="badge badge-info">SriLekh Update</span>
+</div>
+<h2 style="margin-top: 0; color: #0f172a; font-size: 22px; font-weight: 700; text-align: center;">{{ headline }}</h2>
+{% if user_name %}
+<p>Hi <strong>{{ user_name }}</strong>,</p>
+{% endif %}
+<div style="color: #334155; font-size: 15px; line-height: 1.65;">
+    {{ message_body|linebreaks }}
+</div>
+
+{% if cta_url and cta_label %}
+<div style="text-align: center; margin: 30px 0;">
+    <a href="{{ cta_url }}" class="btn">{{ cta_label }} &rarr;</a>
+</div>
+{% endif %}
+
+<p style="font-size: 12px; color: #64748b; text-align: center; margin-top: 24px;">
+    Questions? Reply to this email or write to <a href="mailto:admin@srilekh.com">admin@srilekh.com</a>.
+</p>
+{% endblock %}

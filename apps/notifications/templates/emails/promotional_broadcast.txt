@@ -1,0 +1,10 @@
+{{ headline }}
+
+{% if user_name %}Hi {{ user_name }},
+
+{% endif %}{{ message_body }}
+{% if cta_url and cta_label %}
+{{ cta_label }}: {{ cta_url }}
+{% endif %}
+--
+SriLekh Support: admin@srilekh.com

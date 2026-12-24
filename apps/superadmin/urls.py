@@ -10,7 +10,9 @@ from .views import (
     SuperadminUserToggleActiveView,
     SuperadminAuditLogsView,
     SuperadminImpersonateCompanyView,
-    SuperadminUserDeleteView
+    SuperadminUserDeleteView,
+    SuperadminSendInvitationEmailView,
+    SuperadminSendPromotionalEmailView,
 )
 
 urlpatterns = [
@@ -27,4 +29,6 @@ urlpatterns = [
     path('users/<uuid:pk>/toggle-staff/', SuperadminUserToggleStaffView.as_view(), name='superadmin_user_toggle_staff'),
     path('users/<uuid:pk>/toggle-active/', SuperadminUserToggleActiveView.as_view(), name='superadmin_user_toggle_active'),
     path('audit/', SuperadminAuditLogsView.as_view(), name='superadmin_audit_logs'),
+    path('emails/invite/', SuperadminSendInvitationEmailView.as_view(), name='superadmin_send_invite_email'),
+    path('emails/promote/', SuperadminSendPromotionalEmailView.as_view(), name='superadmin_send_promo_email'),
 ]

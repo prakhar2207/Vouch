@@ -1,5 +1,5 @@
 "use client";
-import { API_BASE_URL, performLogout } from "@/utils/api";
+import { API_BASE_URL, api, performLogout } from "@/utils/api";
 import { caApi } from "@/lib/api/ca";
 import LogoutConfirmModal from "@/components/modals/LogoutConfirmModal";
 import React, { useState, useEffect, useCallback } from "react";
@@ -124,6 +124,80 @@ export default function SuperadminPortalPage() {
       toast.error("Provisioning Failed", err?.response?.data?.detail || "Failed to provision CA Profile.");
     } finally {
       setCaProvisioning(false);
+    }
+  };
+
+  // Admin User Invitation Email State
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteName, setInviteName] = useState("");
+  const [inviteMessage, setInviteMessage] = useState("");
+  const [sendingInvite, setSendingInvite] = useState(false);
+
+  const handleSendInvitation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteEmail.trim()) {
+      toast.error("Missing Email", "Enter the invitee's email address.");
+      return;
+    }
+    setSendingInvite(true);
+    try {
+      const res = await api.post("/api/v1/superadmin/emails/invite/", {
+        email: inviteEmail.trim(),
+        name: inviteName.trim(),
+        custom_message: inviteMessage.trim(),
+      });
+      toast.success("Invitation Sent", `Invitation email delivered to ${res.data?.email || inviteEmail.trim()}.`);
+      setInviteEmail("");
+      setInviteName("");
+      setInviteMessage("");
+    } catch (err: any) {
+      toast.error("Invitation Failed", err?.response?.data?.error || "Could not send invitation email.");
+    } finally {
+      setSendingInvite(false);
+    }
+  };
+
+  // Admin Promotional Email Broadcast State
+  const [promoSubject, setPromoSubject] = useState("");
+  const [promoHeadline, setPromoHeadline] = useState("");
+  const [promoMessage, setPromoMessage] = useState("");
+  const [promoCtaLabel, setPromoCtaLabel] = useState("");
+  const [promoCtaUrl, setPromoCtaUrl] = useState("");
+  const [promoOnlyActive, setPromoOnlyActive] = useState(true);
+  const [sendingPromo, setSendingPromo] = useState(false);
+
+  const handleSendPromotional = async (testOnly: boolean) => {
+    if (!promoSubject.trim() || !promoMessage.trim()) {
+      toast.error("Missing Content", "Subject and message body are required.");
+      return;
+    }
+    if (!testOnly && !window.confirm(`Send this promotional email to ${promoOnlyActive ? "every active user" : "every user"} on SriLekh?`)) {
+      return;
+    }
+    setSendingPromo(true);
+    try {
+      const res = await api.post("/api/v1/superadmin/emails/promote/", {
+        subject: promoSubject.trim(),
+        headline: promoHeadline.trim() || undefined,
+        message: promoMessage.trim(),
+        cta_label: promoCtaLabel.trim() || undefined,
+        cta_url: promoCtaUrl.trim() || undefined,
+        only_active: promoOnlyActive,
+        test_email: testOnly ? (currentUser?.email || undefined) : undefined,
+      });
+      const d = res.data || {};
+      if (testOnly) {
+        toast.success("Test Email Sent", `Preview sent to ${currentUser?.email || "your admin email"}.`);
+      } else {
+        toast.success(
+          "Promotional Broadcast Complete",
+          `Sent ${d.sent_count || 0} of ${d.total_recipients || 0} emails (${d.failed_count || 0} failed).`
+        );
+      }
+    } catch (err: any) {
+      toast.error("Broadcast Failed", err?.response?.data?.error || "Could not send promotional emails.");
+    } finally {
+      setSendingPromo(false);
     }
   };
 
@@ -640,6 +714,149 @@ export default function SuperadminPortalPage() {
               </button>
             </div>
           </form>
+        </div>
+
+        {/* User Invitation & Promotional Email Broadcast */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Invite New User */}
+          <div className="bg-card border border-border rounded-2xl p-5 shadow-xs space-y-3">
+            <div>
+              <h3 className="text-sm font-bold text-foreground">Send Invitation Email to New User</h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Invite a prospective business owner or user with a direct SriLekh registration link.
+              </p>
+            </div>
+            <form onSubmit={handleSendInvitation} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-muted-foreground mb-1">Invitee Email *</label>
+                  <input
+                    type="email"
+                    required
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="founder@business.com"
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-muted-foreground mb-1">Invitee Name (optional)</label>
+                  <input
+                    type="text"
+                    value={inviteName}
+                    onChange={(e) => setInviteName(e.target.value)}
+                    placeholder="Ramesh Gupta"
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-muted-foreground mb-1">Personal Note (optional)</label>
+                <textarea
+                  rows={2}
+                  value={inviteMessage}
+                  onChange={(e) => setInviteMessage(e.target.value)}
+                  placeholder="Welcome to SriLekh! Click below to set up your GST accounting workspace."
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={sendingInvite}
+                className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                {sendingInvite ? "Sending Invitation..." : "Send Invitation Email"}
+              </button>
+            </form>
+          </div>
+
+          {/* Promotional Email to Every User */}
+          <div className="bg-card border border-border rounded-2xl p-5 shadow-xs space-y-3">
+            <div>
+              <h3 className="text-sm font-bold text-foreground">Send Promotional Email to Every User</h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Broadcast product updates, offers, or announcements to all platform user accounts.
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-muted-foreground mb-1">Email Subject *</label>
+                  <input
+                    type="text"
+                    value={promoSubject}
+                    onChange={(e) => setPromoSubject(e.target.value)}
+                    placeholder="New Feature: Counterparty Statement Matcher"
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-muted-foreground mb-1">Headline (optional)</label>
+                  <input
+                    type="text"
+                    value={promoHeadline}
+                    onChange={(e) => setPromoHeadline(e.target.value)}
+                    placeholder="Reconcile Supplier & Customer Statements Faster"
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-muted-foreground mb-1">Message Body *</label>
+                <textarea
+                  rows={2}
+                  value={promoMessage}
+                  onChange={(e) => setPromoMessage(e.target.value)}
+                  placeholder="Write your announcement or offer details..."
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={promoCtaLabel}
+                  onChange={(e) => setPromoCtaLabel(e.target.value)}
+                  placeholder="Button Label (e.g. Explore Now)"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                />
+                <input
+                  type="url"
+                  value={promoCtaUrl}
+                  onChange={(e) => setPromoCtaUrl(e.target.value)}
+                  placeholder="https://srilekh.com/pricing"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={promoOnlyActive}
+                    onChange={(e) => setPromoOnlyActive(e.target.checked)}
+                  />
+                  <span>Active users only</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={sendingPromo}
+                    onClick={() => void handleSendPromotional(true)}
+                    className="px-3 py-2 rounded-xl border border-border bg-background hover:bg-muted text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    Send Test to Me
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sendingPromo}
+                    onClick={() => void handleSendPromotional(false)}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {sendingPromo ? "Broadcasting..." : "Send to Every User"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Top KPI Metrics Cards */}

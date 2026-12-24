@@ -707,3 +707,148 @@ class SuperadminUserDeleteView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+
+class SuperadminSendInvitationEmailView(APIView):
+    """Admin-only endpoint to invite a new user by email to register on SriLekh."""
+    permission_classes = [IsSuperAdminOrStaff]
+
+    def post(self, request):
+        import hashlib
+        from urllib.parse import quote
+        from django.conf import settings
+        from django.utils import timezone
+        from apps.notifications.email_service import EmailService
+        from apps.audit.models import AuditLog
+
+        email = str(request.data.get("email") or "").strip().lower()
+        if not email or "@" not in email:
+            return Response({"error": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        invitee_name = str(request.data.get("name") or "").strip()[:120]
+        custom_message = str(request.data.get("custom_message") or "").strip()[:1500]
+        frontend_url = getattr(settings, "FRONTEND_URL", "https://srilekh.com").rstrip("/")
+        register_url = f"{frontend_url}/register?email={quote(email)}"
+        invited_by = f"{request.user.first_name} {request.user.last_name}".strip() or request.user.email
+        idem_key = hashlib.sha256(f"admin-invite:{email}:{int(timezone.now().timestamp())}".encode("utf-8")).hexdigest()[:32]
+
+        sent, _, err = EmailService.send_user_invitation_email(
+            to_email=email,
+            register_url=register_url,
+            invitee_name=invitee_name,
+            invited_by=invited_by,
+            custom_message=custom_message,
+            idempotency_key=idem_key,
+        )
+
+        try:
+            AuditLog.objects.create(
+                user=request.user,
+                action="CREATE",
+                model_name="UserInvitationEmail",
+                record_id=email,
+                changes={"email": email, "email_sent": bool(sent)},
+            )
+        except Exception:
+            pass
+
+        if not sent:
+            return Response(
+                {"success": False, "email": email, "email_sent": False, "error": err or "Email delivery failed."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({"success": True, "email": email, "email_sent": True}, status=status.HTTP_200_OK)
+
+
+class SuperadminSendPromotionalEmailView(APIView):
+    """Admin-only endpoint to broadcast a promotional email to every platform user (or a single test email)."""
+    permission_classes = [IsSuperAdminOrStaff]
+
+    def post(self, request):
+        import hashlib
+        from django.utils import timezone
+        from apps.accounts.models import User
+        from apps.notifications.email_service import EmailService
+        from apps.audit.models import AuditLog
+
+        subject = str(request.data.get("subject") or "").strip()[:200]
+        headline = str(request.data.get("headline") or "").strip()[:200] or subject
+        message = str(request.data.get("message") or "").strip()[:8000]
+        cta_label = str(request.data.get("cta_label") or "").strip()[:80]
+        cta_url = str(request.data.get("cta_url") or "").strip()[:500]
+        only_active = bool(request.data.get("only_active", True))
+        test_email = str(request.data.get("test_email") or "").strip().lower()
+
+        if not subject or not message:
+            return Response({"error": "Subject and message body are required."}, status=status.HTTP_400_BAD_REQUEST)
+        if cta_url and not (cta_url.startswith("https://") or cta_url.startswith("http://")):
+            return Response({"error": "CTA URL must start with https:// or http://."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if test_email:
+            recipients = [(test_email, "Admin Test")]
+        else:
+            qs = User.objects.all()
+            if only_active:
+                qs = qs.filter(is_active=True)
+            seen = set()
+            recipients = []
+            for u in qs.only("email", "first_name", "last_name"):
+                em = (u.email or "").strip().lower()
+                if em and "@" in em and em not in seen:
+                    seen.add(em)
+                    name = f"{u.first_name} {u.last_name}".strip()
+                    recipients.append((em, name))
+
+        campaign_bucket = int(timezone.now().timestamp() // 60)
+        campaign_hash = hashlib.sha256(f"{subject}|{message}|{campaign_bucket}".encode("utf-8")).hexdigest()[:16]
+        sent_count = 0
+        failed_count = 0
+        errors = []
+
+        for em, uname in recipients:
+            idem_key = hashlib.sha256(f"promo:{campaign_hash}:{em}".encode("utf-8")).hexdigest()[:32]
+            ok, _, err = EmailService.send_promotional_email(
+                to_email=em,
+                subject=subject,
+                headline=headline,
+                message_body=message,
+                user_name=uname,
+                cta_label=cta_label,
+                cta_url=cta_url,
+                idempotency_key=idem_key,
+            )
+            if ok:
+                sent_count += 1
+            else:
+                failed_count += 1
+                if err and len(errors) < 5:
+                    errors.append(f"{em}: {err}")
+
+        try:
+            AuditLog.objects.create(
+                user=request.user,
+                action="CREATE",
+                model_name="PromotionalEmailBroadcast",
+                record_id=campaign_hash,
+                changes={
+                    "subject": subject,
+                    "test_mode": bool(test_email),
+                    "total_recipients": len(recipients),
+                    "sent_count": sent_count,
+                    "failed_count": failed_count,
+                },
+            )
+        except Exception:
+            pass
+
+        return Response(
+            {
+                "success": True,
+                "test_mode": bool(test_email),
+                "total_recipients": len(recipients),
+                "sent_count": sent_count,
+                "failed_count": failed_count,
+                "errors": errors,
+            },
+            status=status.HTTP_200_OK,
+        )
+

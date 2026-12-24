@@ -1,0 +1,26 @@
+{% extends "emails/base_email.html" %}
+
+{% block content %}
+<div style="text-align: center; margin-bottom: 24px;">
+    <span class="badge badge-info">Platform Invitation</span>
+</div>
+<h2 style="margin-top: 0; color: #0f172a; font-size: 22px; font-weight: 700; text-align: center;">You're Invited to Join SriLekh{% if invitee_name %}, {{ invitee_name }}{% endif %}!</h2>
+<p>You have been invited by <strong>{{ invited_by|default:"SriLekh Administration" }}</strong> to create your business accounting workspace on SriLekh.</p>
+
+{% if custom_message %}
+<div class="info-card">
+    <p style="margin: 0; color: #334155;">{{ custom_message|linebreaksbr }}</p>
+</div>
+{% endif %}
+
+<p>SriLekh gives your business connected GST invoicing, automated double-entry bookkeeping, real-time inventory, bank reconciliation, and counterparty statement matching.</p>
+
+<div style="text-align: center; margin: 30px 0;">
+    <a href="{{ register_url }}" class="btn">Accept Invitation &amp; Create Account &rarr;</a>
+</div>
+
+<p style="font-size: 12px; color: #64748b; text-align: center;">
+    Or copy this link into your browser:<br>
+    <a href="{{ register_url }}" style="color: #2563eb; word-break: break-all;">{{ register_url }}</a>
+</p>
+{% endblock %}

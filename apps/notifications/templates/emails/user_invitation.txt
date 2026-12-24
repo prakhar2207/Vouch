@@ -1,0 +1,10 @@
+You're Invited to Join SriLekh{% if invitee_name %}, {{ invitee_name }}{% endif %}!
+
+You have been invited by {{ invited_by|default:"SriLekh Administration" }} to create your accounting workspace on SriLekh.
+{% if custom_message %}
+Message:
+{{ custom_message }}
+{% endif %}
+Create your account here: {{ register_url }}
+
+Need help? Contact admin@srilekh.com.

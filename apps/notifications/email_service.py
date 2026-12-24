@@ -356,6 +356,66 @@ class EmailService:
         )
 
     @classmethod
+    def send_user_invitation_email(
+        cls,
+        to_email: str,
+        register_url: str,
+        invitee_name: str = "",
+        invited_by: str = "",
+        custom_message: str = "",
+        idempotency_key: Optional[str] = None,
+    ) -> Tuple[bool, Optional[EmailDeliveryLog], Optional[str]]:
+        """Sends an invitation email to a prospective user to register on SriLekh."""
+        subject = "You're Invited to SriLekh — Double-Entry Accounting & AI ERP"
+        context = {
+            'subject': subject,
+            'email': to_email,
+            'invitee_name': invitee_name,
+            'invited_by': invited_by or "SriLekh Administration",
+            'custom_message': custom_message,
+            'register_url': register_url,
+        }
+        return cls.send_email(
+            to_email=to_email,
+            subject=subject,
+            template_name="user_invitation",
+            context=context,
+            email_type='WELCOME',
+            idempotency_key=idempotency_key,
+        )
+
+    @classmethod
+    def send_promotional_email(
+        cls,
+        to_email: str,
+        subject: str,
+        headline: str,
+        message_body: str,
+        user_name: str = "",
+        cta_label: str = "",
+        cta_url: str = "",
+        idempotency_key: Optional[str] = None,
+    ) -> Tuple[bool, Optional[EmailDeliveryLog], Optional[str]]:
+        """Sends a platform promotional / announcement email to a user."""
+        context = {
+            'subject': subject,
+            'email': to_email,
+            'user_name': user_name,
+            'headline': headline or subject,
+            'message_body': message_body,
+            'cta_label': cta_label,
+            'cta_url': cta_url,
+        }
+        return cls.send_email(
+            to_email=to_email,
+            subject=subject,
+            template_name="promotional_broadcast",
+            context=context,
+            email_type='SYSTEM_ALERT',
+            idempotency_key=idempotency_key,
+        )
+
+    @classmethod
     def send_ca_provisioned_email(
         cls,
         to_email: str,
@@ -379,6 +439,66 @@ class EmailService:
             template_name="password_reset",
             context=context,
             email_type='PASSWORD_RESET',
+            idempotency_key=idempotency_key,
+        )
+
+    @classmethod
+    def send_user_invitation_email(
+        cls,
+        to_email: str,
+        register_url: str,
+        invitee_name: str = "",
+        invited_by: str = "",
+        custom_message: str = "",
+        idempotency_key: Optional[str] = None,
+    ) -> Tuple[bool, Optional[EmailDeliveryLog], Optional[str]]:
+        """Sends an invitation email to a prospective user to register on SriLekh."""
+        subject = "You're Invited to SriLekh — Double-Entry Accounting & AI ERP"
+        context = {
+            'subject': subject,
+            'email': to_email,
+            'invitee_name': invitee_name,
+            'invited_by': invited_by or "SriLekh Administration",
+            'custom_message': custom_message,
+            'register_url': register_url,
+        }
+        return cls.send_email(
+            to_email=to_email,
+            subject=subject,
+            template_name="user_invitation",
+            context=context,
+            email_type='WELCOME',
+            idempotency_key=idempotency_key,
+        )
+
+    @classmethod
+    def send_promotional_email(
+        cls,
+        to_email: str,
+        subject: str,
+        headline: str,
+        message_body: str,
+        user_name: str = "",
+        cta_label: str = "",
+        cta_url: str = "",
+        idempotency_key: Optional[str] = None,
+    ) -> Tuple[bool, Optional[EmailDeliveryLog], Optional[str]]:
+        """Sends a platform promotional / announcement email to a user."""
+        context = {
+            'subject': subject,
+            'email': to_email,
+            'user_name': user_name,
+            'headline': headline or subject,
+            'message_body': message_body,
+            'cta_label': cta_label,
+            'cta_url': cta_url,
+        }
+        return cls.send_email(
+            to_email=to_email,
+            subject=subject,
+            template_name="promotional_broadcast",
+            context=context,
+            email_type='SYSTEM_ALERT',
             idempotency_key=idempotency_key,
         )
 
