@@ -6,8 +6,9 @@ import { useShortcuts } from "@/context/ShortcutContext";
 export default function HelpModal() {
   const { isHelpOpen, setIsHelpOpen, startTour } = useShortcuts();
   const pathname = usePathname();
-  const [tab, setTab] = useState<"SHORTCUTS" | "GUIDE">("SHORTCUTS");
+  const [tab, setTab] = useState<"SHORTCUTS" | "GUIDE">("GUIDE");
   const [expandedTopic, setExpandedTopic] = useState<string>("sales");
+  const [guideQuery, setGuideQuery] = useState("");
 
   if (!isHelpOpen) return null;
 
@@ -109,13 +110,97 @@ export default function HelpModal() {
     {
       id: "grid",
       title: "⌨️ 5. Pure Keyboard Data Entry (AG Grid)",
+      keywords: "ag grid journal bulk entry keyboard tab dr cr balanced",
       content: (
         <div className="space-y-2 text-xs text-foreground/80">
-          <p>Visit <strong>AG Grid Voucher Entry</strong> from the sidebar for fast multi-line journals or payments:</p>
+          <p>Visit <strong>More → Journal Matrix (F7) / AG Grid</strong> for fast multi-line journals or payments:</p>
           <p>• Use <kbd className="px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">Tab</kbd> or <kbd className="px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">Enter</kbd> to move from cell to cell.</p>
           <p>• Type <strong>Dr</strong> or <strong>Cr</strong> to switch column focus.</p>
           <p>• Watch the live <strong>Balanced</strong> indicator at the bottom bar.</p>
           <p>• Press <kbd className="px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">Ctrl + A</kbd> to save immediately.</p>
+        </div>
+      ),
+    },
+    {
+      id: "payments",
+      title: "💸 6. Recording Payments (F5), Receipts (F6) & Contra (F4)",
+      keywords: "payment receipt contra bank cash transfer allocation settle bill",
+      content: (
+        <div className="space-y-2 text-xs text-foreground/80">
+          <p><strong>Step 1:</strong> Open <strong>Cash &amp; Bank</strong> or press <kbd className="px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">F5</kbd> (Payment), <kbd className="px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">F6</kbd> (Receipt), or <kbd className="px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">F4</kbd> (Contra).</p>
+          <p><strong>Step 2:</strong> Choose the Cash/Bank account and Party ledger, enter the amount, and select pending invoices to settle bill-by-bill (or record as On Account / Advance).</p>
+          <p><strong>Step 3:</strong> Save with <kbd className="px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">Ctrl + A</kbd> to update party outstandings and cash/bank balances immediately.</p>
+        </div>
+      ),
+    },
+    {
+      id: "stmt_recon",
+      title: "🔍 7. Reconcile Supplier & Customer Statements",
+      keywords: "counterparty statement reconciliation matcher pdf xlsx csv ocr discrepancy tds gst",
+      content: (
+        <div className="space-y-2 text-xs text-foreground/80">
+          <p><strong>Step 1:</strong> Open <strong>More → Statement Reconciliation</strong> (or press <kbd className="px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">Ctrl + K</kbd> and search <em>Statement</em>).</p>
+          <p><strong>Step 2:</strong> Click <strong>New Reconciliation</strong>, pick <strong>Supplier</strong> or <strong>Customer</strong>, select the Party Ledger, and set the reporting period.</p>
+          <p><strong>Step 3:</strong> Upload the party&apos;s statement (<strong>PDF, XLSX, CSV</strong> — parsed securely in your browser; scanned PDFs &amp; photos supported for subscribed accounts) or use Manual Entry.</p>
+          <p><strong>Step 4:</strong> Map columns if needed, click <strong>Generate &amp; Run Matching</strong>, then review exact/suggested matches, TDS/GST differences, missing credit/debit notes, and timing differences before finalizing or exporting PDF/Excel.</p>
+        </div>
+      ),
+    },
+    {
+      id: "banking",
+      title: "🏦 8. Bank Reconciliation & Statement Import",
+      keywords: "bank reconciliation statement csv xlsx utr narration auto match",
+      content: (
+        <div className="space-y-2 text-xs text-foreground/80">
+          <p><strong>Step 1:</strong> Go to <strong>More → Bank Reconciliation</strong> and select your Bank Ledger.</p>
+          <p><strong>Step 2:</strong> Upload your bank statement (PDF, CSV, or XLSX). SriLekh parses transactions locally and flags duplicates.</p>
+          <p><strong>Step 3:</strong> Confirm suggested matches against existing Payment/Receipt vouchers, or create new vouchers directly from unmatched bank lines.</p>
+        </div>
+      ),
+    },
+    {
+      id: "manufacturing",
+      title: "🏭 9. Manufacturing Journal & Bill of Materials (BOM)",
+      keywords: "manufacturing bom raw material finished good scrap overhead stock journal production",
+      content: (
+        <div className="space-y-2 text-xs text-foreground/80">
+          <p><strong>Step 1 (Define BOM):</strong> Go to <strong>Inventory → Manufacturing &amp; BOM → BOM Recipes</strong>. Select the Finished Good, set the Output Quantity (Unit of Manufacture), and list all Raw Materials (+ optional scrap %).</p>
+          <p><strong>Step 2 (Post Production):</strong> Switch to the <strong>Manufacturing Journal</strong> tab, select the Finished Good and Quantity Produced. SriLekh auto-scales all raw materials from the BOM.</p>
+          <p><strong>Step 3 (Overheads &amp; By-Products):</strong> Add factory overheads (Wages, Power) or scrap/by-products. Posting atomically deducts raw materials at FIFO/weighted cost, adds finished goods at the exact effective unit cost, and posts a balanced overhead journal.</p>
+        </div>
+      ),
+    },
+    {
+      id: "tally_import_export",
+      title: "🔄 10. Tally XML Import & Export",
+      keywords: "tally xml master transactions import export migration tallyprime",
+      content: (
+        <div className="space-y-2 text-xs text-foreground/80">
+          <p><strong>Importing from Tally:</strong> Go to <strong>Inventory → Import Stock</strong> (or <strong>/import</strong>). Upload Tally&apos;s <code>Master.xml</code> first (ledgers, groups, stock items, opening balances), then upload <code>Transactions.xml</code> (sales, purchases, receipts, payments, journals).</p>
+          <p><strong>Exporting to Tally:</strong> Go to <strong>More → Export to Tally XML</strong> (or press <kbd className="px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">Alt + O</kbd>) to download TallyPrime-compatible XML for your CA.</p>
+        </div>
+      ),
+    },
+    {
+      id: "gst",
+      title: "🛡️ 11. GST Filing, GSTR-1, GSTR-2B & E-Invoicing",
+      keywords: "gst gstr1 gstr2b gstr3b itc reconciliation eway bill einvoice",
+      content: (
+        <div className="space-y-2 text-xs text-foreground/80">
+          <p><strong>Step 1:</strong> Ensure your company GSTIN is configured in <strong>Settings</strong>.</p>
+          <p><strong>Step 2:</strong> Open <strong>GST</strong> from the top navigation bar to view GSTR-1 outward summary, GSTR-3B liability, and GSTR-2B ITC matching.</p>
+          <p><strong>Step 3:</strong> Upload your GSTR-2B JSON/Excel to auto-reconcile eligible Input Tax Credit against your purchase bills.</p>
+        </div>
+      ),
+    },
+    {
+      id: "health_offline",
+      title: "🩺 12. Books Health Audit & Offline PWA Mode",
+      keywords: "books health audit trial balance offline pwa sync",
+      content: (
+        <div className="space-y-2 text-xs text-foreground/80">
+          <p><strong>Books Health (/health):</strong> Click <strong>Run Audit</strong> anytime to check double-entry equilibrium, duplicate vouchers, negative stock, and GST/TDS anomalies.</p>
+          <p><strong>Offline PWA Mode:</strong> Install SriLekh as a desktop/mobile app. Even without internet, you can create sales invoices—your outbox syncs automatically once you reconnect.</p>
         </div>
       ),
     },
@@ -220,12 +305,28 @@ export default function HelpModal() {
           )}
 
           {tab === "GUIDE" && (
-            <div className="space-y-4">
-              <div className="p-3.5 bg-blue-500/10 border border-blue-500/20 rounded-xl text-xs text-blue-600 dark:text-blue-400 font-medium flex items-center justify-between">
-                <span>💡 Click on any tutorial below to learn how to use that feature quickly.</span>
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 bg-blue-500/10 border border-blue-500/20 rounded-xl text-xs text-blue-600 dark:text-blue-400 font-medium">
+                <span>💡 Click any topic below to see step-by-step instructions for SriLekh.</span>
+                <input
+                  type="text"
+                  value={guideQuery}
+                  onChange={(e) => setGuideQuery(e.target.value)}
+                  placeholder="Search guide (e.g. BOM, GST, Statement)..."
+                  className="px-3 py-1.5 rounded-lg border border-blue-500/30 bg-background text-foreground text-xs w-full sm:w-64"
+                />
               </div>
 
-              {tutorials.map((item) => (
+              {tutorials
+                .filter((item) => {
+                  const q = guideQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    item.title.toLowerCase().includes(q) ||
+                    ((item as { keywords?: string }).keywords || "").toLowerCase().includes(q)
+                  );
+                })
+                .map((item) => (
                 <div
                   key={item.id}
                   className="bg-card border border-border/70 rounded-xl overflow-hidden shadow-2xs transition-colors"
