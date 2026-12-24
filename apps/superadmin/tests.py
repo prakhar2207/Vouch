@@ -136,6 +136,7 @@ class SuperadminCompanyDeletionTestCase(TestCase):
         self.assertTrue(inv.data["email_sent"])
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn("invitee@firm.com", mail.outbox[0].to)
+        self.assertIn("You've been invited by SriLekh Team", mail.outbox[0].body)
         self.assertIn("/register?email=invitee%40firm.com", mail.outbox[0].body)
 
         # Admin sends promotional broadcast to every active user

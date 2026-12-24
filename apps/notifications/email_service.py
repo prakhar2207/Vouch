@@ -371,7 +371,7 @@ class EmailService:
             'subject': subject,
             'email': to_email,
             'invitee_name': invitee_name,
-            'invited_by': invited_by or "SriLekh Administration",
+            'invited_by': invited_by or "SriLekh Team",
             'custom_message': custom_message,
             'register_url': register_url,
         }
@@ -458,7 +458,7 @@ class EmailService:
             'subject': subject,
             'email': to_email,
             'invitee_name': invitee_name,
-            'invited_by': invited_by or "SriLekh Administration",
+            'invited_by': invited_by or "SriLekh Team",
             'custom_message': custom_message,
             'register_url': register_url,
         }

@@ -728,7 +728,7 @@ class SuperadminSendInvitationEmailView(APIView):
         custom_message = str(request.data.get("custom_message") or "").strip()[:1500]
         frontend_url = getattr(settings, "FRONTEND_URL", "https://srilekh.com").rstrip("/")
         register_url = f"{frontend_url}/register?email={quote(email)}"
-        invited_by = f"{request.user.first_name} {request.user.last_name}".strip() or request.user.email
+        invited_by = "SriLekh Team"
         idem_key = hashlib.sha256(f"admin-invite:{email}:{int(timezone.now().timestamp())}".encode("utf-8")).hexdigest()[:32]
 
         sent, _, err = EmailService.send_user_invitation_email(
