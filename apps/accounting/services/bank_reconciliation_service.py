@@ -1460,7 +1460,8 @@ class BankReconciliationService:
         """
         Audited restoration of a previously excluded statement import and all associated transactions.
         """
-        txs = list(statement_import.transactions.filter(is_excluded=True))
+        statement_import = BankStatementImport.objects.select_for_update().get(id=statement_import.id)
+        txs = list(statement_import.transactions.filter(Q(is_excluded=True) | Q(status='EXCLUDED')))
         count = 0
         for tx in txs:
             cls.restore_transaction(tx, user=user)

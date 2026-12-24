@@ -1583,11 +1583,17 @@ class BankStatementService:
         auto_matched_count = 0
         suggested_count = 0
 
-        # Query existing fingerprints for this bank account
-        existing_fingerprints = set(BankTransaction.objects.filter(
-            company=company,
-            bank_ledger=bank_ledger
-        ).values_list('fingerprint', flat=True))
+        # Query existing fingerprints for this bank account, distinguishing active vs statement-excluded rows
+        existing_txs_by_fp = {
+            row['fingerprint']: row
+            for row in BankTransaction.objects.filter(
+                company=company,
+                bank_ledger=bank_ledger,
+                fingerprint__isnull=False,
+            ).values('id', 'fingerprint', 'is_excluded', 'statement_import__is_excluded')
+        }
+        existing_fingerprints = set(existing_txs_by_fp.keys())
+        restorable_excluded_tx_ids = []
 
         for row in transactions:
             raw_desc = str(row.get('description', '') or '')
@@ -1620,7 +1626,12 @@ class BankStatementService:
             primary_id = ref_no if ref_no else norm_desc
             fprint = cls.compute_transaction_fingerprint(company.id, bank_ledger.id, tx_date, deb_amt, cred_amt, primary_id)
             if fprint in existing_fingerprints:
-                duplicate_count += 1
+                existing_meta = existing_txs_by_fp.get(fprint)
+                if existing_meta and existing_meta['is_excluded'] and existing_meta['statement_import__is_excluded']:
+                    restorable_excluded_tx_ids.append(existing_meta['id'])
+                    existing_txs_by_fp.pop(fprint, None)
+                else:
+                    duplicate_count += 1
                 continue
             if fprint:
                 existing_fingerprints.add(fprint)
@@ -1678,6 +1689,8 @@ class BankStatementService:
             })
 
         with transaction.atomic():
+            from apps.accounting.services.bank_reconciliation_service import BankReconciliationService
+
             import_record, _ = BankStatementImport.objects.get_or_create(
                 company=company,
                 bank_ledger=bank_ledger,
@@ -1692,11 +1705,15 @@ class BankStatementService:
                 }
             )
 
+            restored_count = 0
             if import_record.is_excluded:
-                for tx_dict in prepared_transactions:
-                    tx_dict['is_excluded'] = True
-                    tx_dict['status'] = 'EXCLUDED'
-                    tx_dict['exclusion_reason'] = import_record.exclusion_reason or "Statement import is excluded"
+                restored_count += BankReconciliationService.restore_statement_import(import_record, user=user)
+                import_record.refresh_from_db()
+
+            if restorable_excluded_tx_ids:
+                for ex_tx in BankTransaction.objects.filter(id__in=restorable_excluded_tx_ids, is_excluded=True):
+                    BankReconciliationService.restore_transaction(ex_tx, user=user)
+                    restored_count += 1
 
             transactions_to_create = [
                 BankTransaction(
@@ -1733,7 +1750,8 @@ class BankStatementService:
                 "success": True,
                 "import_id": str(import_record.id),
                 "batch_count": len(transactions),
-                "imported_count": len(actually_inserted),
+                "imported_count": len(actually_inserted) + restored_count,
+                "restored_count": restored_count,
                 "duplicates_count": duplicate_count + (len(transactions_to_create) - len(actually_inserted)),
                 "auto_matched_count": auto_matched_count,
                 "suggested_count": suggested_count
@@ -1767,23 +1785,27 @@ class BankStatementService:
 
         if existing_import:
             if existing_import.is_excluded:
+                from apps.accounting.services.bank_reconciliation_service import BankReconciliationService
+                restored_count = BankReconciliationService.restore_statement_import(existing_import, user=user)
+                existing_import.refresh_from_db()
                 return {
                     "import_id": str(existing_import.id),
                     "source_file": existing_import.source_file_name,
                     "file_format": existing_import.file_format,
                     "file_hash": file_hash,
-                    "status": "EXCLUDED",
-                    "is_duplicate_file": True,
-                    "message": f"This statement ('{existing_import.source_file_name}') was previously excluded from books ({existing_import.exclusion_reason}). Please restore it from the Statement History tab before re-importing.",
+                    "status": existing_import.status,
+                    "is_duplicate_file": False,
+                    "restored_count": restored_count,
+                    "message": f"Previously excluded statement '{existing_import.source_file_name}' and {restored_count} transactions have been restored to books.",
                     "total_detected": existing_import.total_rows,
                     "successful_rows": existing_import.successful_rows,
-                    "imported_count": 0,
+                    "imported_count": restored_count,
                     "auto_matched_count": 0,
                     "suggested_count": 0,
-                    "needs_review_count": 0,
-                    "unresolved_rows": 0,
+                    "needs_review_count": restored_count,
+                    "unresolved_rows": restored_count,
                     "failed_rows": existing_import.failed_rows,
-                    "duplicates_detected": existing_import.successful_rows,
+                    "duplicates_detected": 0,
                     "balance_chain_valid": existing_import.balance_chain_valid,
                     "discrepancy_amount": float(existing_import.discrepancy_amount),
                     "errors": existing_import.error_summary[:10]

@@ -1227,6 +1227,58 @@ class BankReconciliationRemediationTests(APITestCase):
         self.assertFalse(stmt.is_excluded)
         self.assertEqual(btx.status, 'UNRESOLVED')
 
+    def test_43b_reimport_excluded_statement_via_ingest_client_batch_restores(self):
+        """Re-importing an excluded statement via client batch ingestion restores it instead of leaving rows excluded."""
+        from apps.accounting.services.bank_statement_service import BankStatementService
+        tx_rows = [{
+            "date": "2026-05-20",
+            "description": "NEFT/9983/Khawaja Eng Works",
+            "debit": "0.00",
+            "credit": "9983.00",
+            "balance": "29983.00",
+        }]
+        res1 = BankStatementService.ingest_preparsed_batch(
+            company=self.company,
+            bank_ledger=self.bank_ledger,
+            transactions=tx_rows,
+            statement_info={"filename": "stmt_9983.pdf", "file_hash": "hash_9983_v1", "total_rows": 1},
+            user=self.user,
+        )
+        self.assertEqual(res1["imported_count"], 1)
+        stmt = BankStatementImport.objects.get(id=res1["import_id"])
+        BankReconciliationService.exclude_statement_import(stmt, reason="Wrong upload", user=self.user)
+        stmt.refresh_from_db()
+        self.assertTrue(stmt.is_excluded)
+
+        # Re-import same file_hash
+        res2 = BankStatementService.ingest_preparsed_batch(
+            company=self.company,
+            bank_ledger=self.bank_ledger,
+            transactions=tx_rows,
+            statement_info={"filename": "stmt_9983.pdf", "file_hash": "hash_9983_v1", "total_rows": 1},
+            user=self.user,
+        )
+        self.assertGreaterEqual(res2["restored_count"], 1)
+        stmt.refresh_from_db()
+        self.assertFalse(stmt.is_excluded)
+        btx = BankTransaction.objects.get(statement_import=stmt)
+        self.assertFalse(btx.is_excluded)
+        self.assertEqual(btx.status, 'UNRESOLVED')
+
+        # Exclude again, then re-import with a different file_hash (e.g. re-downloaded copy)
+        BankReconciliationService.exclude_statement_import(stmt, reason="Wrong upload again", user=self.user)
+        res3 = BankStatementService.ingest_preparsed_batch(
+            company=self.company,
+            bank_ledger=self.bank_ledger,
+            transactions=tx_rows,
+            statement_info={"filename": "stmt_9983_copy.pdf", "file_hash": "hash_9983_v2", "total_rows": 1},
+            user=self.user,
+        )
+        self.assertGreaterEqual(res3["restored_count"], 1)
+        btx.refresh_from_db()
+        self.assertFalse(btx.is_excluded)
+        self.assertEqual(btx.status, 'UNRESOLVED')
+
     def test_44_concurrent_voucher_numbering_thread_safety(self):
         """20. Genuine PostgreSQL multi-threaded concurrency: concurrent sequence allocation produces strictly unique monotonic numbers."""
         import concurrent.futures

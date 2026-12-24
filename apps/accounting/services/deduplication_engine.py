@@ -836,9 +836,9 @@ class TransactionDeduplicationEngine:
 
         # 1. Statement lines imported multiple times (batched fetch)
         dup_bank = list(
-            BankTransaction.objects.filter(company=company)
+            BankTransaction.objects.filter(company=company, is_excluded=False)
             .exclude(status='EXCLUDED')
-            .exclude(is_excluded=True)
+            .exclude(statement_import__is_excluded=True)
             .values('bank_ledger_id', 'transaction_date', 'debit_amount', 'credit_amount', 'reference_number')
             .annotate(count=Count('id'))
             .filter(count__gt=1)
@@ -857,9 +857,10 @@ class TransactionDeduplicationEngine:
                     company=company,
                     bank_ledger_id__in=b_ledger_ids,
                     transaction_date__in=tx_dates,
+                    is_excluded=False,
                 )
                 .exclude(status='EXCLUDED')
-                .exclude(is_excluded=True)
+                .exclude(statement_import__is_excluded=True)
                 .select_related('bank_ledger')
                 .only(
                     'id', 'bank_ledger_id', 'transaction_date', 'debit_amount', 'credit_amount',
@@ -912,8 +913,11 @@ class TransactionDeduplicationEngine:
         unresolved_txs = list(
             BankTransaction.objects.filter(
                 company=company,
-                status='UNRESOLVED'
-            ).select_related('bank_ledger')[:25]
+                status='UNRESOLVED',
+                is_excluded=False,
+            )
+            .exclude(statement_import__is_excluded=True)
+            .select_related('bank_ledger')[:25]
         )
         valid_utxs = []
         v_types_needed = set()

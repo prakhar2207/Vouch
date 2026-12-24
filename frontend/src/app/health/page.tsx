@@ -371,6 +371,9 @@ export default function HealthPage() {
     if (cat.startsWith("DUPLICATE_INV") || fixType === "MERGE_INVENTORY_ITEMS") {
       return { label: "Duplicate Product", bg: "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/25" };
     }
+    if (fixType === "LINK_BANK_TRANSACTION") {
+      return { label: "Unlinked Bank Match", bg: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/25" };
+    }
     if (cat.startsWith("DUPLICATE_BANK") || fixType === "EXCLUDE_DUPLICATE_BANK") {
       return { label: "Duplicate Bank Feed", bg: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/25" };
     }
@@ -1088,7 +1091,8 @@ export default function HealthPage() {
                 const categoryBadge = getCategoryBadge(finding.category, finding.fix_type);
                 const isDuplicateVoucher = finding.fix_type === "VOID_DUPLICATE_VOUCHER" || finding.category?.startsWith("DUPLICATE_VOUCHER");
                 const isDuplicateInventory = finding.fix_type === "MERGE_INVENTORY_ITEMS" || finding.category?.startsWith("DUPLICATE_INVENTORY");
-                const isDuplicateBank = finding.fix_type === "EXCLUDE_DUPLICATE_BANK" || finding.category?.startsWith("DUPLICATE_BANK");
+                const isUnlinkedBankMatch = finding.fix_type === "LINK_BANK_TRANSACTION";
+                const isDuplicateBank = !isUnlinkedBankMatch && (finding.fix_type === "EXCLUDE_DUPLICATE_BANK" || finding.category?.startsWith("DUPLICATE_BANK"));
                 const isPartyDrift = finding.category?.includes("PARTY_BALANCE") || finding.evidence?.stored_balance !== undefined || finding.evidence?.recorded_balance !== undefined;
 
                 return (
@@ -1129,7 +1133,7 @@ export default function HealthPage() {
                           className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 shrink-0 cursor-pointer w-full sm:w-auto justify-center min-h-[34px] ${
                             isDuplicateVoucher
                               ? "bg-purple-600 hover:bg-purple-700 text-white"
-                              : isDuplicateBank
+                              : isUnlinkedBankMatch || isDuplicateBank
                               ? "bg-indigo-600 hover:bg-indigo-700 text-white"
                               : isDuplicateInventory
                               ? "bg-blue-600 hover:bg-blue-700 text-white"
@@ -1140,6 +1144,8 @@ export default function HealthPage() {
                           <span>
                             {isDuplicateVoucher
                               ? "Delete Duplicate"
+                              : isUnlinkedBankMatch
+                              ? "Link to Voucher"
                               : isDuplicateBank
                               ? "Delete Duplicate"
                               : isDuplicateInventory

@@ -476,7 +476,7 @@ export default function BankingPage() {
     setLoadingStatements(true);
     try {
       const headers = getHeaders();
-      const params: any = { company_id: companyId };
+      const params: any = { company_id: companyId, include_excluded: "true" };
       if (selectedBankId) params.bank_ledger_id = selectedBankId;
       const res = await api.get(`${API_BASE_URL}/api/v1/accounting/banking/statements/`, {
         headers,
